@@ -4,6 +4,22 @@ author: "Sijie Chen"
 date: "2026-11-24"
 output: html_document
 ---
+```{r, library package}
+library(dplyr)
+library(tidyverse)
+library(pheatmap)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(readxl)
+library(openxlsx)
+library(ggpubr)
+library(reshape2)
+
+# setwd("/Users/sijiechen/Downloads/UIUC/Experiment/Project(ZFRNAseq)/ZFRNAseq_process")
+getwd()
+
+```
 # AS 
 ```{r, function: calculate_average}
 calculate_average <- function(column) {
@@ -127,10 +143,11 @@ all_AS_sig <- bind_rows(
   oo_AS_sig,
   cell256_AS_sig
 )
-
+# table(oo_AS_sig$AS_type)
 # A3SS A5SS  MXE   RI   SE 
 #   40   22  100   24  716 
-#   
+
+# table(cell256_AS_sig$AS_type)
 # A3SS A5SS  MXE   RI   SE 
 #   51   29   98   27  660 
 ```
@@ -403,3 +420,5 @@ ggsave(
 
 
 
+
+# Insolubility

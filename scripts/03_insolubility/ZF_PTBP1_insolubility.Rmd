@@ -1,0 +1,4242 @@
+---
+title: "Untitled"
+author: "Sijie Chen"
+date: "2026-12-08"
+output: html_document
+---
+```{r, library package}
+library(dplyr)
+library(tidyverse)
+library(pheatmap)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(readxl)
+library(openxlsx)
+library(ggpubr)
+library(reshape2)
+
+getwd()
+
+```
+# 01 QC and normalization
+## a) Function 
+```{r, Function: read tpm by stage}
+read_tpm_by_stage <- function(folder_path) {
+  
+  # List all .tsv files in the directory
+  tsv_files <- list.files(path = folder_path, pattern = "\\.tsv$", full.names = TRUE)
+  
+  # Create an empty list to store DataFrames
+  dataframes <- list()
+  
+  # Loop through each .tsv file and read it into a DataFrame
+  for (file in tsv_files) {
+    # Extract the filename without the extension
+    df_name <- sub("\\.tsv$", "", basename(file))
+    # Read the .tsv file into a DataFrame
+    df <- read.table(file, header = TRUE, sep = "\t")
+    # Add the DataFrame to the list with the filename as the key
+    dataframes[[df_name]] <- df
+  }
+  
+  # Return the list of DataFrames
+  return(dataframes)
+}
+```
+```{r, Function: extract spike in RNA build linear model-----WOngal with spikein_Moles}
+library(stringr)
+library(ggplot2)
+library(dplyr)
+library(gridExtra)
+
+# 定义一个函数，参数为dataframes
+spike_linear_regression_WOngal_Spikeinmoles<- function(dataframes) {
+  # 创建一个空的结果列表
+  spikein_dataframes <- list()
+  
+  # 循环遍历dataframes中的每个DataFrame
+  for (df_name in names(dataframes)) {
+  # 提取包含"Spike_in"的行
+  df <- dataframes[[df_name]]
+  spike_in_rows <- df[grep("^Spike", df[, 1]), ]
+  spike_in_rows <- spike_in_rows[!grepl("Spike-in_nGal", spike_in_rows[, 1]), ]
+  spike_in_rows <- spike_in_rows[order(-spike_in_rows[, 4]), ]
+  spike_in_rows["number"] <- log10(c(430.76896568,  43.50508270,   4.33305977,   0.18791002,   0.03305534))
+  spike_in_rows["log10_tpm"] <- log10(spike_in_rows$tpm)
+  # 创建两个新列
+  spike_in_rows$stage <- sub("^(.*?)_[ps]_\\d.*$", "\\1", df_name)
+  spike_in_rows$fraction <- sub("^(.*?)_([ps]_\\d).*$", "\\2", df_name)
+  spike_in_rows$sample <- paste(spike_in_rows$stage, spike_in_rows$fraction, sep = "_")
+  # 将提取的DataFrame添加到结果列表中
+  spikein_dataframes[[df_name]] <- spike_in_rows
+}
+  
+  cb_spikein_dataframe <- do.call(rbind, spikein_dataframes)
+  
+  # 进行线性回归
+  linear_model <- lm(log10_tpm ~ number, data = cb_spikein_dataframe)
+  
+  summary(linear_model)
+  # 绘制散点图
+  plot <- plot(cb_spikein_dataframe$number, cb_spikein_dataframe$log10_tpm, 
+               xlab = "Number", ylab = "Log10 TPM", main = "Scatter Plot with Linear Regression")
+  
+  # 添加回归线
+  abline(linear_model, col = "red")
+  
+  # 提取回归方程的系数
+  intercept <- coef(linear_model)[1]
+  slope <- coef(linear_model)[2]
+  
+  # 创建回归方程的标签
+  formula_label <- paste("y =", round(intercept, 2), "+", round(slope, 2), "* x")
+  
+  # 添加回归方程标签
+  text(x = 1, y = max(cb_spikein_dataframe$log10_tpm) - 0.2, labels = formula_label, col = "blue")
+  
+  # 保存图形
+  ggsave("Spikeinmoles_linear_model_with_formula.pdf", plot, width = 18, height = 12)
+  summary(linear_model)
+  
+  # 创建一个空的结果列表，用于存储回归模型
+  regression_models <- list()
+  
+  # 循环遍历spikein_dataframes中的每个DataFrame
+  for (df_name in names(spikein_dataframes)) {
+    # 获取当前DataFrame
+    df <- spikein_dataframes[[df_name]]
+    # 拟合线性回归模型，log10_tpm为因变量，number为自变量
+    model <- lm(log10_tpm ~ number, data = df)
+    # 将回归模型添加到结果列表中
+    regression_models[[df_name]] <- model
+  }
+  
+  # 创建一个空的列表，用于存储绘图
+  regression_plots <- list()
+  
+  # 循环遍历regression_models中的每个回归模型
+  for (df_name in names(regression_models)) {
+    # 获取当前回归模型
+    model <- regression_models[[df_name]]
+    # 提取截距和斜率
+    intercept <- coef(model)[1]
+    slope <- coef(model)[2]
+    # 创建回归线的数据
+    regression_line_data <- data.frame(
+      number = df$number,
+      predicted_log10_tpm = predict(model)
+    )
+  
+    # 创建回归方程的标签
+    formula_label <- paste("y =", round(slope, 2), "* x", "+", round(intercept, 2))
+  
+    # Create your scatter plot
+    scatter_plot <- ggplot(df, aes(x = number, y = log10_tpm)) +
+      geom_point() +
+      geom_line(data = regression_line_data, aes(x = number, y = predicted_log10_tpm), color = "red") +
+      labs(x = "Number", y = "log10(TPM)") +
+      ggtitle(df_name) +
+      # Add the formula label as an annotation
+      annotate("text", x = 2, y = max(df$log10_tpm), label = formula_label, hjust = 0, vjust = 1)
+  
+    # Store the scatter plot in the list
+    regression_plots[[df_name]] <- scatter_plot
+  }
+  
+  # 将所有绘图组合到一张图上
+  combined_plot <- do.call(grid.arrange, c(regression_plots, ncol = 2))
+  
+  # 保存或显示组合的图
+  ggsave("Spikeinmoles_combined_plot_with_formula.pdf", combined_plot, width = 18, height = 12)
+}
+# 使用函数，并将dataframes作为参数传递
+spike_linear_regression(dataframes)
+
+```
+```{r, Function: Calculate_MolarMass_Moles}
+Calculate_MolarMass_Moles <- function(dna_sequence, input_mass) {
+  # input_mass(pg)
+  
+  count_A <- sum(str_count(dna_sequence, "A"))
+  count_C <- sum(str_count(dna_sequence, "C"))
+  count_G <- sum(str_count(dna_sequence, "G"))
+  count_T <- sum(str_count(dna_sequence, "T"))
+
+  average_molar_mass <- (count_A *  329.2) + (count_C * 305.2) + (count_G * 345.2) + (count_T * 484.2) # Here 484.2 is the weight of UTP
+  # from: https://www.qiagen.com/zh-us/applications/enzymes/tools-and-calculators/rna-mass-to-moles-conventer
+  
+  # Moles (1 amol = 10^-18 mol)
+  Moles <- (input_mass*(10^(-12)) / average_molar_mass)*(10^18)
+
+  return(Moles)
+}
+
+# example
+dna_sequence <- "ATCGTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGC"
+Calculate_MolarMass_Moles(dna_sequence,10)
+```
+```{r, Spike-in RNA moles(amol)}
+GFP <- "ATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGACGGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAGGGCGAGGGCGATGCCACCTACGGCAAGCTGACCCTGAAGTTCATCTGCACCACCGGCAAGCTGCCCGTGCCCTGGCCCACCCTCGTGACCACCCTGACCTACGGCGTGCAGTGCTTCAGCCGCTACCCCGACCACATGAAGCAGCACGACTTCTTCAAGTCCGCCATGCCCGAAGGCTACGTCCAGGAGCGCACCATCTTCTTCAAGGACGACGGCAACTACAAGACCCGCGCCGAGGTGAAGTTCGAGGGCGACACCCTGGTGAACCGCATCGAGCTGAAGGGCATCGACTTCAAGGAGGACGGCAACATCCTGGGGCACAAGCTGGAGTACAACTACAACAGCCACAACGTCTATATCATGGCCGACAAGCAGAAGAACGGCATCAAGGTGAACTTCAAGATCCGCCACAACATCGAGGACGGCAGCGTGCAGCTCGCCGACCACTACCAGCAGAACACCCCCATCGGCGACGGCCCCGTGCTGCTGCCCGACAACCACTACCTGAGCACCCAGTCCGCCCTGAGCAAAGACCCCAACGAGAAGCGCGATCACATGGTCCTGCTGGAGTTCGTGACCGCCGCCGGGATCACTCTCGGCATGGACGAGCTGTACAAGTAA"
+
+mCherry <- "ATGGTGAGCAAGGGCGAGGAGGATAACATGGCCATCATCAAGGAGTTCATGCGCTTCAAGGTGCACATGGAGGGCTCCGTGAACGGCCACGAGTTCGAGATCGAGGGCGAGGGCGAGGGCCGCCCCTACGAGGGCACCCAGACCGCCAAGCTGAAGGTGACCAAGGGTGGCCCCCTGCCCTTCGCCTGGGACATCCTGTCCCCTCAGTTCATGTACGGCTCCAAGGCCTACGTGAAGCACCCCGCCGACATCCCCGACTACTTGAAGCTGTCCTTCCCCGAGGGCTTCAAGTGGGAGCGCGTGATGAACTTCGAGGACGGCGGCGTGGTGACCGTGACCCAGGACTCCTCCCTGCAGGACGGCGAGTTCATCTACAAGGTGAAGCTGCGCGGCACCAACTTCCCCTCCGACGGCCCCGTAATGCAGAAGAAGACCATGGGCTGGGAGGCCTCCTCCGAGCGGATGTACCCCGAGGACGGCGCCCTGAAGGGCGAGATCAAGCAGAGGCTGAAGCTGAAGGACGGCGGCCACTACGACGCTGAGGTCAAGACCACCTACAAGGCCAAGAAGCCCGTGCAGCTGCCCGGCGCCTACAACGTCAACATCAAGTTGGACATCACCTCCCACAACGAGGACTACACCATCGTGGAACAGTACGAACGCGCCGAGGGCCGCCACTCCACCGGCGGCATGGACGAGCTGTACAAGTAA"
+
+mRuby2 <- "ATGGTGTCTAAGGGCGAAGAGCTGATCAAGGAAAATATGCGTATGAAGGTGGTCATGGAAGGTTCGGTCAACGGCCACCAATTCAAATGCACAGGTGAAGGAGAAGGCAATCCGTACATGGGAACTCAAACCATGAGGATCAAAGTCATCGAGGGAGGACCCCTGCCATTTGCCTTTGACATTCTTGCCACGTCGTTCATGTATGGCAGCCGTACTTTTATCAAGTACCCGAAAGGCATTCCTGATTTCTTTAAACAGTCCTTTCCTGAGGGTTTTACTTGGGAAAGAGTTACGAGATACGAAGATGGTGGAGTCGTCACCGTCATGCAGGACACCAGCCTTGAGGATGGCTGTCTCGTTTACCACGTCCAAGTCAGAGGGGTAAACTTTCCCTCCAATGGTCCCGTGATGCAGAAGAAGACCAAGGGTTGGGAGCCTAATACAGAGATGATGTATCCAGCAGATGGTGGTCTGAGGGGATACACTCATATGGCACTGAAAGTTGATGGTGGTGGCCATCTGTCTTGCTCTTTCGTAACAACTTACAGGTCAAAAAAGACCGTCGGGAACATCAAGATGCCCGGTATCCATGCCGTTGATCACCGCCTGGAAAGGTTAGAGGAAAGTGACAATGAAATGTTCGTAGTACAACGCGAACACGCAGTTGCCAAGTTCGCCGGGCTTGGTGGTGGGATGGACGAGCTGTACAAGTAA"
+
+Firefly <-"ATGGAAGACGCCAAAAACATAAAGAAAGGCCCGGCGCCATTCTATCCGCTGGAAGATGGAAACCGCTGGAGAGCAACTGCATAAGGCTATGAAGAGATACGCCCTGGTTCCTGGACAATTGCTTTTACAGATGCACATATCGAGGTGGACATCACTTACGCTGAGTACTTCGAAATGTCCGTTCCGTTGGCAGAAGCTATGAAACGATATGGGCTGAATACAAATCACAGAATCGTCGTATGCAGTGAAAATCTCTTCAATTCTTTATGCCGGTGTTCGGGCGCGTTATTTATCGGAGTTGCAGTTGCGCCCCGCGAACGACATTTATAATGAACGTGAATTGCTCAACAGTATGGGCATTTGCGAGCCTACCGTGGTGTTGTTTCCAAAAAGGGGTTGCAAAAAATTTTGAACGTGCAAAAAAGCTCCCAATCATCCAAAAAAATTATTATCATGGATTCTAAAACGGATTACCAGGGATTTTCAGTCGATGTACACGTTCGTCACATCTCATCTACCTCCCGGTTTTAATGAATACGATTTTGTGCCAGAGTCCTTCGATAGGGACAAGACAATTGCACTGATCATGAACTCCTCTGGATCTACTGGTCTGCCTAAAGGTGTCGCTCTGCCTCATAGAACTGCCTGCGTGAGATTCTCGCATGCCAGAGATCCTATTTTGGCAATCAAATCATTCCGGATACTGCGATTTTAAGTGTGTTCCATTCCTCACGGTTTTGGAATGTTTACTACACTCGGATATTTGATATGTGGATTTCCAGTCGTCTTAATGTATAGATTTTGAAGAAGAGCTGTTTCTGAGGAGCCTTCAGGATTACAAGATTCAAAGTGCGCTGCTGGTGCCAACCCCTATTCTCCTTCTTCGCCAAAAGCACTCTGATTGACAAATACGATTTATCTAATTTACACGAAATTGCTTCTGGTGGCGCTCCCCTCTCTAAGGAAGTCGGGGAAGCGGTTGCCAAGAGGTTCCATCTGCCAGGTATCAGGCAAGGATATGGGCTCACTGAGACTACATCAGCTATTCTGATTACACCCGAGGGGGATGATAAACCGGGCGCGGTCGGTAAGTTGTTCCATTTTTTTGAAGCGAAGGTTGTGGATCTGGATACCGGGAAAAACGCTGGGCGTTAATCAAAGAGGCGAACTGTGTGTGAGAGGTCCTATGATTATGTCCGGTTATGTAACAATCCGGAAGCGACCAACGCCTTGATTGACAAGGATGGATGGCTACATTCTGGAGACATAGCTTACTGGGACGAAGACGAACACTTCTTCATCGTTGACCGCCTGAAGTCTCTGATTAAGTACAAAGGCTATCAGGTGGCTCCCGCTGAATTGGAATCCATCTTGCTCCAACACCCCAACATCTTCGACGCAGGTGTCGCAGGTCTTCCCGACGATGACGCCGGTGGAACTTCCCGCCGCCGTTGTGTTTTGGAGCACGGAAAGACGATGACGGAAAAAGAGATCGTGGATTACGTCGCCAGTCAAGTAACAACCGCGAAAAAGTTGCGCGGAGGAGTTGTGTTTGTGGACGAAGTACCGAAAGGTCTTACCGGAAAACTCGACGCAAGAAAAATCAGAGAGATCCTCATAAAGGCCAAGAAGGGCGGAAAGATCGCCGTGTAA"
+
+Renilla <-"ATGACTTCGAAAGTTTATGATCCAGAAACAAAGGAAACGGATGATAACTTGGTCCGCAGTGTGGTGGGCCAGATGTAAACAAATGAATGTTCTTGATTCATTTATTAATTATTATGATTCAGAAAACATGCAGAAAATGCTGTTATTTTTTACATGGTAACGCGGCCTCTTCTTATTTATGGCGACATGTTGTGCCACATATTGAGCCAGTAGCGCGGTGTATTATACCAGACCTTATTGGTATGGGCAAATCAGGCAAATCTGGTAATGGTTCTTATAGGTTACTTGATCATTACAAATATCTTACTGCATGGTTTAACTTCTTAATTTACCAAAGAAGATCATTTTGTTCGGCCATGATTGGGGTGTCTTGTTTGGCATTTCATTATAGCTATGAGCATCAAGATAAGATCAAAGCAATAGTTCACTGCTGAAAGTGTAGTAGATGTGATTGAATCATGGGATGAATGGCCTGATATTGAAGAAGATATTGCGTTGATCAAATCTGAAGAAGGAGAAAAAATGGTTTTGGAGAATAACTTCTTCGTGGAACCACATGTTGCCATCAAAAATCATGAGAAAGTTAGAACCAGAAGAATTTGCAGCATATCTTGAACCATTCAAAGAGAAAGGTGAAGTTCGTCGTCCAACATTATCATGGCCTCGTGAAATCCCGTTAGTAAAAGGTGGTAAACCTGACGTTGTACAAATTGTTAGGAATTATAATGCTTATCTACGTGCAAGTGATGATTTACCAAAAATGTTTATTGAATCGGACCCAGGATTCTTTTCCAATGCTATTGTTGAAGGTGCCAAGAAGTTTCCTAATACTGAATTTGTCAAAGTAAAAGGTCTTCATTTTTCGCAAGAAGATGCACCTGATGAAATGGGAAAATATATCAAATCGTTCGTTGAGCGAGTTCTCAAAAATGAACAATAA"
+
+
+
+GFP_Moles <- Calculate_MolarMass_Moles(GFP,100) 
+mCherry_Moles <-Calculate_MolarMass_Moles(mCherry,10) 
+mRuby2_Moles <- Calculate_MolarMass_Moles(mRuby2,1) 
+Firefly_Moles <- Calculate_MolarMass_Moles(Firefly,0.1) 
+Renilla_Moles <- Calculate_MolarMass_Moles(Renilla,0.01) 
+
+Spike_Moles <- log10(c(GFP_Moles,mCherry_Moles,mRuby2_Moles,Firefly_Moles,Renilla_Moles))
+
+```
+```{r, Founction: Calculate_Amol}
+Calculate_Amol <- function(dataframes){
+  for (df_name in names(dataframes)) {
+  # 提取包含"Spike_in"的行
+  df <- dataframes[[df_name]]
+  spike_in_rows <- df[grep("^Spike", df[, 1]), ]
+  spike_in_rows <- spike_in_rows[!grepl("Spike-in_nGal", spike_in_rows[, 1]), ]
+  spike_in_rows <- spike_in_rows[order(-spike_in_rows[, 4]), ]
+  
+  # 计算number的值，使用对数表示
+  spike_in_rows["number"] <- log10(c(430.76896568,  43.50508270,   4.33305977,   0.18791002,   0.03305534))
+  # log10(c(430.76896568,  43.50508270,   4.33305977,   0.18791002,   0.03305534))
+  # SY_Spike_Moles <- log10(c(324, 22.8, 2.266, 0.0979, 0.0173))
+  
+  # 计算log10_tpm的值
+  spike_in_rows["log10_tpm"] <- log10(spike_in_rows$tpm)
+  
+  # 计算线性回归模型
+  linear_model <- lm(log10_tpm ~ number, data = spike_in_rows)
+  intercept_value <- as.numeric(linear_model$coefficients["(Intercept)"])
+  slope_value <- as.numeric(linear_model$coefficients["number"])
+  
+  # 计算amol值并将其添加到原始DataFrame中
+  df$amol <- 10^((log10(df$tpm) - intercept_value) / slope_value)
+  
+  # 将处理后的DataFrame存回dataframes中
+  dataframes[[df_name]] <- df
+  }
+  return(dataframes)
+}
+
+# test
+df_name1 <- Calculate_Amol(list_Oo)
+
+
+```
+```{r, Founction: Calculate_Amol_bystage}
+Calculate_Amol_bystage <- function(dataframes,slope_value,intercept_value){
+  for (df_name in names(dataframes)) {
+  df <- dataframes[[df_name]]
+  # 计算amol值并将其添加到原始DataFrame中
+  df$amol <- 10^((log10(df$tpm) - intercept_value) / slope_value)
+  # 将处理后的DataFrame存回dataframes中
+  dataframes[[df_name]] <- df
+  }
+  return(dataframes)
+}
+
+# test
+df_name1 <- Calculate_Amol(list_Oo)
+
+
+```
+```{r, Founction: Combined_amol_bysatge}
+list_df <- t
+df_name <- "Oo_p_2_abundance"
+
+Combined_amol_bystage <- function(list_df) {
+  result_df <- data.frame()
+  for (df_name in names(list_df)) {
+    # 提取当前df的target_id和amol列
+    current_df <- list_df[[df_name]]
+    cleaned_string <- gsub("_abundance", "", df_name)
+    current_list <- current_df["target_id"]
+    current_list[cleaned_string] <- current_df["amol"]
+    # 如果result_df为空，直接添加当前df的数据
+    if (length(result_df) == 0) { result_df <- current_list } 
+    else {result_df <- merge(result_df, current_list, by = "target_id", all = TRUE)
+    }
+  }
+  return(result_df)
+}
+```
+```{r, Founction: Combined_counts_bystage}
+list_df <- t
+df_name <- "Oo_p_2_abundance"
+
+Combined_counts_bystage <- function(list_df) {
+  result_df <- data.frame()
+  for (df_name in names(list_df)) {
+    # 提取当前df的target_id和amol列
+    current_df <- list_df[[df_name]]
+    cleaned_string <- gsub("_abundance", "", df_name)
+    current_list <- current_df["target_id"]
+    current_list[cleaned_string] <- current_df["est_counts"]
+    # 如果result_df为空，直接添加当前df的数据
+    if (length(result_df) == 0) { result_df <- current_list } 
+    else {result_df <- merge(result_df, current_list, by = "target_id", all = TRUE)
+    }
+  }
+  return(result_df)
+}
+```
+## b) regression model for spike-in RNA
+```{r, Step 1. Load packages and define paths}
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(purrr)
+library(readr)
+library(ggplot2)
+
+# ============================================================
+# Define input and output directories
+# ============================================================
+
+input_dir <- paste0(
+  "/Users/sijiechen/Downloads/UIUC/Experiment/",
+  "Project(ZF PTBP1)/4_Kallisto/cDNA"
+)
+
+output_dir <- paste0(
+  "/Users/sijiechen/Downloads/UIUC/Experiment/",
+  "Project(ZF PTBP1)/5_Spikein_Normalization_cDNA"
+)
+
+dir.create(
+  output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+dir.create(
+  file.path(output_dir, "QC"),
+  showWarnings = FALSE
+)
+
+dir.create(
+  file.path(output_dir, "Tables"),
+  showWarnings = FALSE
+)
+```
+```{r, Step 2. Automatically identify all 32 samples}
+# ============================================================
+# Identify Kallisto sample directories
+# ============================================================
+
+sample_dirs <- list.dirs(
+  input_dir,
+  recursive = FALSE,
+  full.names = TRUE
+)
+
+sample_info <- tibble(
+  sample_dir = sample_dirs,
+  folder_name = basename(sample_dirs)
+) %>%
+  filter(
+    str_detect(
+      folder_name,
+      "^(brb|ctl)_(oo|256cell)_[ps][1-4]_"
+    )
+  ) %>%
+  extract(
+    folder_name,
+    into = c(
+      "Genotype",
+      "Stage",
+      "Fraction",
+      "Replicate"
+    ),
+    regex = "^(brb|ctl)_(oo|256cell)_([ps])([1-4])_.*$",
+    remove = FALSE
+  ) %>%
+  mutate(
+    Replicate = as.integer(Replicate),
+
+    Sample = paste0(
+      Genotype, "_",
+      Stage, "_",
+      Fraction, Replicate
+    ),
+
+    abundance_file = file.path(
+      sample_dir,
+      "abundance.tsv"
+    )
+  ) %>%
+  arrange(
+    Genotype,
+    Stage,
+    Fraction,
+    Replicate
+  )
+
+# Inspect sample metadata
+
+print(sample_info, n = 32)
+
+# Check the experimental design
+
+sample_info %>%
+  dplyr::count(Genotype, Stage, Fraction)
+
+# Validate sample number and file availability
+
+stopifnot(nrow(sample_info) == 32)
+stopifnot(!anyDuplicated(sample_info$Sample))
+
+stopifnot(
+  all(file.exists(sample_info$abundance_file))
+)
+
+# Save sample metadata
+
+write_csv(
+  sample_info,
+  file.path(output_dir, "Tables", "Sample_metadata.csv")
+)
+```
+```{r, Step 3. Read all Kallisto abundance files}
+# ============================================================
+# Read Kallisto transcript-level abundance files
+# ============================================================
+
+dataframes <- setNames(
+  lapply(
+    sample_info$abundance_file,
+    function(x) {
+      readr::read_tsv(x, show_col_types = FALSE)
+    }
+  ),
+  sample_info$Sample
+)
+
+# Inspect imported samples
+
+names(dataframes)
+
+length(dataframes)
+
+head(dataframes[["ctl_oo_p1"]])
+
+# Validate the number of imported samples
+
+stopifnot(length(dataframes) == 32)
+
+# Check transcript numbers across samples
+
+Transcript_QC <- tibble::tibble(
+  Sample = names(dataframes),
+  N_transcripts = purrr::map_int(dataframes, nrow)
+)
+
+print(Transcript_QC, n = 32)
+
+# Check whether all samples contain identical transcript IDs
+
+stopifnot(
+  all(
+    purrr::map_lgl(
+      dataframes,
+      ~ setequal(.x$target_id, dataframes[[1]]$target_id)
+    )
+  )
+)
+```
+```{r, Step 4. Identify spike-in RNA transcript IDs}
+# ============================================================
+# Identify spike-in RNA transcript IDs
+# ============================================================
+
+Spike_IDs <- dataframes[[1]] %>%
+  dplyr::filter(
+    stringr::str_detect(
+      target_id,
+      stringr::regex(
+        "spike|GFP|mCherry|mRuby2|Luc|Firefly|Renilla",
+        ignore_case = TRUE
+      )
+    )
+  ) %>%
+  dplyr::select(
+    target_id,
+    length,
+    eff_length,
+    est_counts,
+    tpm
+  )
+
+print(Spike_IDs, n = Inf, width = Inf)
+# A tibble: 6 × 5
+#   target_id                  length eff_length est_counts       tpm
+#   <chr>                       <dbl>      <dbl>      <dbl>     <dbl>
+# 1 Spike-in_EGFP                 720       597.      51239 1747.    
+# 2 Spike-in_mCherry              711       588.       1792   62.0   
+# 3 Spike-in_mRuby2               714       591.        103    3.55  
+# 4 Spike-in_FireflyLuciferase   1653      1530.         27    0.359 
+# 5 Spike-in_RenillaLuciferase    940       817.          3    0.0747
+# 6 Spike-in_nGal                2760      2637.          4    0.0309
+```
+```{r, Step 5. Inspect spike-in abundance across all 32 samples}
+# ============================================================
+# Extract spike-in abundance from all samples
+# ============================================================
+
+Spike_TPM_raw <- dplyr::bind_rows(
+  dataframes,
+  .id = "Sample"
+) %>%
+  dplyr::filter(
+    target_id %in% Spike_IDs$target_id
+  ) %>%
+  dplyr::left_join(
+    sample_info %>%
+      dplyr::select(
+        Sample,
+        Genotype,
+        Stage,
+        Fraction,
+        Replicate
+      ),
+    by = "Sample"
+  )
+
+# Generate a spike-in TPM matrix
+
+Spike_TPM_matrix <- Spike_TPM_raw %>%
+  dplyr::select(
+    target_id,
+    Sample,
+    tpm
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Sample,
+    values_from = tpm
+  )
+
+print(Spike_TPM_matrix, n = Inf, width = Inf)
+```
+```{r, Step 6 — Calculate spike-in molar amounts}
+# ============================================================
+# Define spike-in RNA information
+# ============================================================
+
+Spike_info <- tibble::tibble(
+  target_id = c(
+    "Spike-in_EGFP",
+    "Spike-in_mCherry",
+    "Spike-in_mRuby2",
+    "Spike-in_FireflyLuciferase"
+  ),
+
+  Spike = c(
+    "EGFP",
+    "mCherry",
+    "mRuby2",
+    "Firefly"
+  ),
+
+  Mass_pg = c(
+    100,
+    10,
+    1,
+    0.1
+  )
+) %>%
+  dplyr::left_join(
+    Spike_IDs %>%
+      dplyr::select(target_id, length),
+    by = "target_id"
+  ) %>%
+  dplyr::mutate(
+    Molecular_weight = length * 321.4,
+
+    Amol = Mass_pg * 10^6 / Molecular_weight,
+
+    log10_amol = log10(Amol),
+
+    Molecules = Amol * 1e-18 * 6.02214076e23
+  )
+
+# Inspect spike-in information
+
+print(Spike_info, width = Inf)
+
+# Save spike-in information
+
+readr::write_csv(
+  Spike_info,
+  file.path(
+    output_dir,
+    "Tables",
+    "Spikein_information.csv"
+  )
+)
+```
+```{r, Step 7 — Prepare spike-in regression data}
+# ============================================================
+# Prepare spike-in regression data
+# ============================================================
+
+Spike_TPM <- Spike_TPM_raw %>%
+  dplyr::inner_join(
+    Spike_info %>%
+      dplyr::select(
+        target_id,
+        Spike,
+        Mass_pg,
+        Molecular_weight,
+        Amol,
+        log10_amol
+      ),
+    by = "target_id"
+  ) %>%
+  dplyr::mutate(
+    log10_tpm = dplyr::if_else(
+      tpm > 0,
+      log10(tpm),
+      NA_real_
+    ),
+
+    Spike = factor(
+      Spike,
+      levels = c(
+        "EGFP",
+        "mCherry",
+        "mRuby2",
+        "Firefly"
+      )
+    )
+  )
+
+# Inspect the regression dataset
+
+head(Spike_TPM)
+
+dim(Spike_TPM)
+
+# ============================================================
+# Validate spike-in detection
+# ============================================================
+
+Spike_detection_QC <- Spike_TPM %>%
+  dplyr::group_by(Sample) %>%
+  dplyr::summarise(
+    N_spike = dplyr::n_distinct(Spike),
+    N_detected = sum(tpm > 0),
+    Min_TPM = min(tpm),
+    Min_counts = min(est_counts),
+    .groups = "drop"
+  )
+
+print(Spike_detection_QC, n = 32)
+
+# Validate the number of spike-in observations
+
+stopifnot(nrow(Spike_TPM) == 128)
+
+stopifnot(
+  !anyDuplicated(
+    Spike_TPM[c("Sample", "Spike")]
+  )
+)
+
+stopifnot(all(Spike_detection_QC$N_spike == 4))
+
+stopifnot(all(Spike_detection_QC$N_detected == 4))
+
+# Save spike-in regression data
+
+readr::write_csv(
+  Spike_TPM,
+  file.path(output_dir, "Tables", "Spikein_TPM.csv")
+)
+```
+```{r, Step 7.5 — Sample-level RNA abundance QC}
+# ============================================================
+# Step 7.5 — Sample-level RNA abundance QC
+# ============================================================
+
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(purrr)
+library(readr)
+library(ggplot2)
+library(patchwork)
+
+# ============================================================
+# Combine raw Kallisto abundance data
+# ============================================================
+
+QC_Raw_abundance <- dplyr::bind_rows(
+  dataframes,
+  .id = "Sample"
+) %>%
+  dplyr::left_join(
+    sample_info %>%
+      dplyr::select(
+        Sample,
+        Genotype,
+        Stage,
+        Fraction,
+        Replicate
+      ),
+    by = "Sample"
+  )
+
+# ============================================================
+# Define sample order
+# ============================================================
+
+QC_sample_order <- sample_info %>%
+  dplyr::mutate(
+    Genotype = factor(
+      Genotype,
+      levels = c("ctl", "brb")
+    ),
+
+    Stage = factor(
+      Stage,
+      levels = c("oo", "256cell")
+    ),
+
+    Fraction = factor(
+      Fraction,
+      levels = c("p", "s")
+    )
+  ) %>%
+  dplyr::arrange(
+    Genotype,
+    Stage,
+    Fraction,
+    Replicate
+  ) %>%
+  dplyr::pull(Sample)
+
+# ============================================================
+# Format sample metadata
+# ============================================================
+
+QC_Raw_abundance <- QC_Raw_abundance %>%
+  dplyr::mutate(
+
+    Sample = factor(
+      Sample,
+      levels = QC_sample_order
+    ),
+
+    Genotype = factor(
+      Genotype,
+      levels = c("ctl", "brb")
+    ),
+
+    Stage = factor(
+      Stage,
+      levels = c("oo", "256cell")
+    ),
+
+    Fraction = factor(
+      Fraction,
+      levels = c("p", "s")
+    ),
+
+    Group = paste(
+      Genotype,
+      Stage,
+      Fraction,
+      sep = "_"
+    )
+  )
+
+# Validate sample metadata
+
+stopifnot(
+  dplyr::n_distinct(QC_Raw_abundance$Sample) == 32,
+  !anyNA(QC_Raw_abundance$Sample),
+  !anyNA(QC_Raw_abundance$Genotype),
+  !anyNA(QC_Raw_abundance$Stage),
+  !anyNA(QC_Raw_abundance$Fraction),
+  !anyNA(QC_Raw_abundance$Replicate)
+)
+
+# Inspect combined data
+
+head(QC_Raw_abundance)
+
+
+# ============================================================
+# Define experimentally added spike-in RNAs
+# ============================================================
+
+QC_Spike_info <- tibble::tibble(
+
+  target_id = c(
+    "Spike-in_EGFP",
+    "Spike-in_mCherry",
+    "Spike-in_mRuby2",
+    "Spike-in_FireflyLuciferase"
+  ),
+
+  RNA = c(
+    "EGFP",
+    "mCherry",
+    "mRuby2",
+    "FireflyLuciferase"
+  ),
+
+  Added_pg = c(
+    100,
+    10,
+    1,
+    0.1
+  )
+)
+
+# Inspect experimentally added spike-in RNAs
+
+print(QC_Spike_info)
+
+
+# ============================================================
+# Extract only experimentally added spike-in RNAs
+# ============================================================
+
+QC_Spike_abundance <- QC_Raw_abundance %>%
+
+  # Retain only the four experimentally added spike-ins
+
+  dplyr::filter(
+    target_id %in% QC_Spike_info$target_id
+  ) %>%
+
+  # Add spike-in names and input amounts
+
+  dplyr::left_join(
+    QC_Spike_info,
+    by = "target_id"
+  ) %>%
+
+  dplyr::mutate(
+
+    RNA = factor(
+      RNA,
+      levels = QC_Spike_info$RNA
+    ),
+
+    Spike_status = "Added"
+  )
+
+# Inspect spike-in abundance
+
+print(
+  QC_Spike_abundance,
+  n = 20,
+  width = Inf
+)
+
+# Summarize spike-in representation
+
+QC_Spike_summary_check <- QC_Spike_abundance %>%
+  dplyr::count(
+    RNA,
+    Added_pg,
+    name = "N_samples"
+  )
+
+print(QC_Spike_summary_check)
+
+# Validate spike-in representation
+
+stopifnot(
+  nrow(QC_Spike_abundance) == 32 * 4,
+  !anyNA(QC_Spike_abundance$RNA),
+  !anyNA(QC_Spike_abundance$Added_pg),
+  all(QC_Spike_summary_check$N_samples == 32),
+  !anyDuplicated(
+    QC_Spike_abundance[, c("Sample", "RNA")]
+  )
+)
+
+
+# ============================================================
+# Load transcript-to-gene annotation
+# ============================================================
+
+Gene_annotation_file <- paste0(
+  "/Users/sijiechen/Downloads/UIUC/Experiment/",
+  "Project(solubility_Zebrafish)/",
+  "ZFRNAseq_process/TPM/danRer11_GeneID.csv"
+)
+
+# Validate the annotation file
+
+stopifnot(
+  file.exists(Gene_annotation_file)
+)
+
+# Load and format gene annotation
+
+QC_Gene_annotation <- readr::read_csv(
+  Gene_annotation_file,
+  show_col_types = FALSE
+) %>%
+  dplyr::mutate(
+
+    T_ID = stringr::str_remove(
+      Transcript_ID,
+      "\\.\\d+$"
+    ),
+
+    Gene_name = tolower(
+      trimws(Gene_name)
+    )
+  ) %>%
+  dplyr::select(
+    T_ID,
+    Gene_ID,
+    Gene_name
+  ) %>%
+  dplyr::distinct()
+
+# Inspect gene annotation
+
+head(QC_Gene_annotation)
+
+
+# ============================================================
+# Identify transcripts belonging to target genes
+# ============================================================
+
+QC_target_genes <- c(
+  "ccna1",
+  "ccnb1"
+)
+
+QC_Target_annotation <- QC_Gene_annotation %>%
+  dplyr::filter(
+    Gene_name %in% QC_target_genes
+  )
+
+# Inspect target transcript IDs
+
+print(
+  QC_Target_annotation,
+  n = Inf,
+  width = Inf
+)
+
+# Check the number of transcripts per gene
+
+QC_Target_annotation %>%
+  dplyr::count(
+    Gene_ID,
+    Gene_name
+  )
+
+# Validate target gene annotation
+
+stopifnot(
+  all(
+    QC_target_genes %in%
+      QC_Target_annotation$Gene_name
+  )
+)
+
+# Create a unique transcript-to-gene mapping
+
+QC_Target_mapping <- QC_Target_annotation %>%
+  dplyr::select(
+    T_ID,
+    Gene_name
+  ) %>%
+  dplyr::distinct()
+
+# Validate transcript mapping uniqueness
+
+stopifnot(
+  !anyDuplicated(QC_Target_mapping$T_ID)
+)
+
+
+# ============================================================
+# Extract transcript-level abundance
+# ============================================================
+
+QC_Target_transcripts <- QC_Raw_abundance %>%
+  dplyr::mutate(
+
+    T_ID = stringr::str_remove(
+      target_id,
+      "\\.\\d+$"
+    )
+  ) %>%
+  dplyr::inner_join(
+    QC_Target_mapping,
+    by = "T_ID"
+  )
+
+# Inspect matched transcripts
+
+QC_Target_transcripts %>%
+  dplyr::distinct(
+    target_id,
+    Gene_name
+  ) %>%
+  print(
+    n = Inf,
+    width = Inf
+  )
+
+# Check the number of matched transcripts per gene
+
+QC_Target_transcripts %>%
+  dplyr::distinct(
+    target_id,
+    Gene_name
+  ) %>%
+  dplyr::count(
+    Gene_name,
+    name = "N_matched_transcripts"
+  )
+
+
+# ============================================================
+# Calculate gene-level TPM and estimated counts
+# ============================================================
+
+QC_Target_abundance <- QC_Target_transcripts %>%
+  dplyr::group_by(
+
+    Sample,
+    Genotype,
+    Stage,
+    Fraction,
+    Replicate,
+    Group,
+    Gene_name
+  ) %>%
+  dplyr::summarise(
+
+    # Sum TPM across transcript isoforms
+
+    tpm = sum(tpm),
+
+    # Sum estimated counts across transcript isoforms
+
+    est_counts = sum(est_counts),
+
+    # Record the number of matched transcripts
+
+    N_transcripts = dplyr::n_distinct(
+      target_id
+    ),
+
+    .groups = "drop"
+  ) %>%
+  dplyr::rename(
+    RNA = Gene_name
+  )
+
+# Inspect target gene abundance
+
+print(
+  QC_Target_abundance,
+  n = Inf,
+  width = Inf
+)
+
+# Summarize target gene representation
+
+QC_Target_summary_check <- QC_Target_abundance %>%
+  dplyr::count(
+    RNA,
+    name = "N_samples"
+  )
+
+print(QC_Target_summary_check)
+
+# Validate target gene representation
+
+stopifnot(
+  nrow(QC_Target_abundance) == 32 * 2,
+  all(QC_Target_summary_check$N_samples == 32),
+  !anyDuplicated(
+    QC_Target_abundance[, c("Sample", "RNA")]
+  )
+)
+
+
+# ============================================================
+# Define RNA order for visualization
+# ============================================================
+
+QC_RNA_levels <- c(
+  "EGFP",
+  "mCherry",
+  "mRuby2",
+  "FireflyLuciferase",
+  "ccna1",
+  "ccnb1"
+)
+
+
+# ============================================================
+# Combine spike-in and endogenous RNA abundance
+# ============================================================
+
+QC_RNA_abundance <- dplyr::bind_rows(
+
+  # Experimentally added spike-in RNAs
+
+  QC_Spike_abundance %>%
+    dplyr::mutate(
+      RNA = as.character(RNA),
+      RNA_type = "Spike-in"
+    ) %>%
+    dplyr::select(
+
+      Sample,
+      Genotype,
+      Stage,
+      Fraction,
+      Replicate,
+      Group,
+      RNA,
+      RNA_type,
+      tpm,
+      est_counts
+    ),
+
+  # Endogenous target genes
+
+  QC_Target_abundance %>%
+    dplyr::mutate(
+      RNA = as.character(RNA),
+      RNA_type = "Endogenous"
+    ) %>%
+    dplyr::select(
+
+      Sample,
+      Genotype,
+      Stage,
+      Fraction,
+      Replicate,
+      Group,
+      RNA,
+      RNA_type,
+      tpm,
+      est_counts
+    )
+
+) %>%
+  dplyr::mutate(
+
+    # Set RNA order for faceted plots
+
+    RNA = factor(
+      RNA,
+      levels = QC_RNA_levels
+    ),
+
+    # Maintain consistent sample order
+
+    Sample = factor(
+      Sample,
+      levels = QC_sample_order
+    ),
+
+    # Highlight potential outliers identified by PCA
+
+    Potential_outlier = ifelse(
+
+      Sample %in% c(
+        "ctl_256cell_p1",
+        "ctl_256cell_s1"
+      ),
+
+      "Potential outlier",
+      "Other samples"
+    )
+  ) %>%
+  dplyr::arrange(
+    RNA,
+    Sample
+  )
+
+
+# ============================================================
+# Validate the combined RNA abundance table
+# ============================================================
+
+QC_RNA_summary_check <- QC_RNA_abundance %>%
+  dplyr::count(
+    RNA,
+    RNA_type,
+    name = "N_samples"
+  )
+
+print(
+  QC_RNA_summary_check,
+  n = Inf,
+  width = Inf
+)
+
+# Validate data completeness and uniqueness
+
+stopifnot(
+
+  # Six RNAs across 32 samples
+
+  nrow(QC_RNA_abundance) == 32 * 6,
+
+  # Six unique RNA targets
+
+  dplyr::n_distinct(QC_RNA_abundance$RNA) == 6,
+
+  # Each RNA must be represented in all 32 samples
+
+  all(QC_RNA_summary_check$N_samples == 32),
+
+  # No missing RNA or sample labels
+
+  !anyNA(QC_RNA_abundance$RNA),
+  !anyNA(QC_RNA_abundance$Sample),
+
+  # No duplicated sample-RNA combinations
+
+  !anyDuplicated(
+    QC_RNA_abundance[, c("Sample", "RNA")]
+  ),
+
+  # Validate abundance values
+
+  all(is.finite(QC_RNA_abundance$tpm)),
+  all(is.finite(QC_RNA_abundance$est_counts)),
+  all(QC_RNA_abundance$tpm >= 0),
+  all(QC_RNA_abundance$est_counts >= 0)
+)
+
+# Inspect combined QC table
+
+dim(QC_RNA_abundance)
+
+head(QC_RNA_abundance)
+
+# Inspect RNA levels
+
+levels(QC_RNA_abundance$RNA)
+
+
+# ============================================================
+# Define consistent experimental group colors
+# ============================================================
+
+QC_group_colors <- c(
+
+  ctl_oo_p      = "#08519C",
+  ctl_oo_s      = "#6BAED6",
+
+  ctl_256cell_p = "#006D2C",
+  ctl_256cell_s = "#74C476",
+
+  brb_oo_p      = "#A50F15",
+  brb_oo_s      = "#FB6A4A",
+
+  brb_256cell_p = "#54278F",
+  brb_256cell_s = "#9E9AC8"
+)
+
+# Validate experimental group colors
+
+stopifnot(
+  all(
+    QC_RNA_abundance$Group %in%
+      names(QC_group_colors)
+  )
+)
+
+# ============================================================
+# Final QC summary
+# ============================================================
+
+message(
+  "Sample-level RNA abundance QC completed successfully."
+)
+
+message(
+  "Number of samples: ",
+  dplyr::n_distinct(QC_RNA_abundance$Sample)
+)
+
+message(
+  "Number of RNA targets: ",
+  dplyr::n_distinct(QC_RNA_abundance$RNA)
+)
+
+message(
+  "Total number of observations: ",
+  nrow(QC_RNA_abundance)
+)
+```
+```{r, Step 7.6 — Plot the QC}
+# ============================================================
+# Define a universal RNA abundance plotting function
+# ============================================================
+
+Plot_QC_RNA_abundance <- function(
+    df,
+    abundance_column,
+    y_label,
+    plot_title,
+    ncol = 2
+) {
+
+  ggplot2::ggplot(
+
+    df,
+
+    ggplot2::aes(
+      x = Sample,
+      y = .data[[abundance_column]],
+      fill = Group,
+      color = Potential_outlier
+    )
+
+  ) +
+
+    ggplot2::geom_col(
+      width = 0.8,
+      linewidth = 0.5
+    ) +
+
+    ggplot2::facet_wrap(
+      ~ RNA,
+      scales = "free_y",
+      ncol = ncol
+    ) +
+
+    ggplot2::scale_fill_manual(
+      values = QC_group_colors
+    ) +
+
+    ggplot2::scale_color_manual(
+
+      values = c(
+        "Potential outlier" = "#FF0000",
+        "Other samples" = "transparent"
+      ),
+
+      breaks = "Potential outlier"
+    ) +
+
+    ggplot2::scale_y_continuous(
+
+      expand = ggplot2::expansion(
+        mult = c(0, 0.1)
+      )
+    ) +
+
+    ggplot2::labs(
+
+      title = plot_title,
+
+      x = NULL,
+
+      y = y_label,
+
+      fill = "Experimental group",
+
+      color = NULL
+    ) +
+
+    ggplot2::theme_bw(
+      base_size = 12
+    ) +
+
+    ggplot2::theme(
+
+      panel.grid = ggplot2::element_blank(),
+
+      panel.border = ggplot2::element_rect(
+        color = "black",
+        fill = NA,
+        linewidth = 0.7
+      ),
+
+      strip.background = ggplot2::element_rect(
+        fill = "grey95",
+        color = "black"
+      ),
+
+      strip.text = ggplot2::element_text(
+        face = "bold",
+        size = 12
+      ),
+
+      axis.text.x = ggplot2::element_text(
+        angle = 90,
+        hjust = 1,
+        vjust = 0.5,
+        size = 7
+      ),
+
+      plot.title = ggplot2::element_text(
+        face = "bold",
+        hjust = 0.5
+      ),
+
+      legend.position = "bottom"
+    )
+}
+
+# ============================================================
+# Plot raw TPM for all eight RNAs
+# ============================================================
+
+QC_RNA_TPM_plot <- Plot_QC_RNA_abundance(
+
+  df = QC_RNA_abundance,
+
+  abundance_column = "tpm",
+
+  y_label = "Raw TPM",
+
+  plot_title = "Spike-in and endogenous RNA abundance",
+
+  ncol = 2
+)
+
+QC_RNA_TPM_plot
+
+# ============================================================
+# Plot raw estimated counts for all eight RNAs
+# ============================================================
+
+QC_RNA_counts_plot <- Plot_QC_RNA_abundance(
+
+  df = QC_RNA_abundance,
+
+  abundance_column = "est_counts",
+
+  y_label = "Estimated counts",
+
+  plot_title = "Estimated counts of spike-in and endogenous RNAs",
+
+  ncol = 2
+)
+
+QC_RNA_counts_plot
+
+# ============================================================
+# Prepare sample-specific RNA abundance profiles
+# ============================================================
+
+QC_RNA_profile <- QC_RNA_abundance %>%
+  dplyr::mutate(
+
+    log10_TPM = log10(tpm + 1),
+
+    log10_counts = log10(est_counts + 1),
+
+    RNA_category = dplyr::case_when(
+
+      RNA %in% c(
+        "EGFP",
+        "mCherry",
+        "mRuby2",
+        "FireflyLuciferase"
+      ) ~ "Added spike-in",
+
+      RNA %in% c(
+        "RenillaLuciferase",
+        "nGal"
+      ) ~ "Not added",
+
+      TRUE ~ "Endogenous RNA"
+    )
+  )
+
+# ============================================================
+# Plot RNA profiles for individual samples
+# ============================================================
+
+QC_sample_profile_plot <- ggplot2::ggplot(
+
+  QC_RNA_profile,
+
+  ggplot2::aes(
+    x = RNA,
+    y = log10_TPM,
+    fill = RNA_category
+  )
+
+) +
+
+  ggplot2::geom_col(
+    width = 0.75,
+    color = "black",
+    linewidth = 0.2
+  ) +
+
+  ggplot2::facet_wrap(
+    ~ Sample,
+    ncol = 4
+  ) +
+
+  ggplot2::scale_fill_manual(
+
+    values = c(
+
+      "Added spike-in" = "#4682B4",
+
+      "Not added" = "#BDBDBD",
+
+      "Endogenous RNA" = "#E69F00"
+    )
+  ) +
+
+  ggplot2::labs(
+
+    title = "RNA abundance profile of each sample",
+
+    x = NULL,
+
+    y = "log10(TPM + 1)",
+
+    fill = "RNA category"
+  ) +
+
+  ggplot2::theme_bw(
+    base_size = 11
+  ) +
+
+  ggplot2::theme(
+
+    panel.grid = ggplot2::element_blank(),
+
+    strip.background = ggplot2::element_rect(
+      fill = "grey95"
+    ),
+
+    strip.text = ggplot2::element_text(
+      face = "bold"
+    ),
+
+    axis.text.x = ggplot2::element_text(
+      angle = 60,
+      hjust = 1,
+      size = 8
+    ),
+
+    plot.title = ggplot2::element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+
+    legend.position = "bottom"
+  )
+
+QC_sample_profile_plot
+```
+```{r, Step 7.7 — Investigate potential outlier samples}
+# ============================================================
+# Extract control 256-cell samples
+# ============================================================
+
+QC_ctl_256cell <- QC_RNA_abundance %>%
+  dplyr::filter(
+
+    Genotype == "ctl",
+
+    Stage == "256cell"
+  ) %>%
+  dplyr::mutate(
+
+    Sample = droplevels(Sample),
+
+    Replicate = factor(
+      Replicate,
+      levels = 1:4
+    )
+  )
+
+# ============================================================
+# Compare RNA abundance across biological replicates
+# ============================================================
+
+QC_ctl_256cell_plot <- ggplot2::ggplot(
+
+  QC_ctl_256cell,
+
+  ggplot2::aes(
+    x = Replicate,
+    y = tpm,
+    fill = Fraction,
+    color = Potential_outlier
+  )
+
+) +
+
+  ggplot2::geom_col(
+
+    position = ggplot2::position_dodge(
+      width = 0.8
+    ),
+
+    width = 0.7,
+
+    linewidth = 0.7
+  ) +
+
+  ggplot2::facet_wrap(
+    ~ RNA,
+    scales = "free_y",
+    ncol = 4
+  ) +
+
+  ggplot2::scale_fill_manual(
+
+    values = c(
+      p = "#D55E00",
+      s = "#0072B2"
+    ),
+
+    labels = c(
+      p = "Pellet",
+      s = "Supernatant"
+    )
+  ) +
+
+  ggplot2::scale_color_manual(
+
+    values = c(
+      "Potential outlier" = "red",
+      "Other samples" = "transparent"
+    ),
+
+    breaks = "Potential outlier"
+  ) +
+
+  ggplot2::labs(
+
+    title = "Control 256-cell: biological replicate comparison",
+
+    x = "Biological replicate",
+
+    y = "Raw TPM",
+
+    fill = "Fraction",
+
+    color = NULL
+  ) +
+
+  ggplot2::theme_bw(
+    base_size = 12
+  ) +
+
+  ggplot2::theme(
+
+    panel.grid = ggplot2::element_blank(),
+
+    strip.text = ggplot2::element_text(
+      face = "bold"
+    ),
+
+    plot.title = ggplot2::element_text(
+      face = "bold",
+      hjust = 0.5
+    ),
+
+    legend.position = "bottom"
+  )
+
+QC_ctl_256cell_plot
+
+# ============================================================
+# Calculate sample-level spike-in abundance
+# ============================================================
+
+QC_Spike_summary <- QC_Spike_abundance %>%
+  dplyr::filter(
+    Spike_status == "Added"
+  ) %>%
+  dplyr::group_by(
+
+    Sample,
+    Genotype,
+    Stage,
+    Fraction,
+    Replicate,
+    Group
+  ) %>%
+  dplyr::summarise(
+
+    Total_spike_TPM = sum(tpm),
+
+    Total_spike_counts = sum(est_counts),
+
+    Spike_percentage = Total_spike_TPM / 1e6 * 100,
+
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+
+    Potential_outlier = ifelse(
+
+      Sample %in% c(
+        "ctl_256cell_p1",
+        "ctl_256cell_s1"
+      ),
+
+      "Potential outlier",
+      "Other samples"
+    )
+  )
+
+# Inspect spike-in summary
+
+print(
+  QC_Spike_summary,
+  n = Inf,
+  width = Inf
+)
+
+# ============================================================
+# Plot total spike-in TPM percentage
+# ============================================================
+
+QC_spike_percentage_plot <- ggplot2::ggplot(
+
+  QC_Spike_summary,
+
+  ggplot2::aes(
+
+    x = Sample,
+
+    y = Spike_percentage,
+
+    fill = Group,
+
+    color = Potential_outlier
+  )
+
+) +
+
+  ggplot2::geom_col(
+    width = 0.8,
+    linewidth = 0.7
+  ) +
+
+  ggplot2::scale_fill_manual(
+    values = QC_group_colors
+  ) +
+
+  ggplot2::scale_color_manual(
+
+    values = c(
+      "Potential outlier" = "red",
+      "Other samples" = "transparent"
+    ),
+
+    breaks = "Potential outlier"
+  ) +
+
+  ggplot2::labs(
+
+    title = "Spike-in RNA percentage across samples",
+
+    x = NULL,
+
+    y = "Spike-in TPM percentage (%)",
+
+    fill = "Experimental group",
+
+    color = NULL
+  ) +
+
+  ggplot2::theme_bw(
+    base_size = 12
+  ) +
+
+  ggplot2::theme(
+
+    panel.grid = ggplot2::element_blank(),
+
+    axis.text.x = ggplot2::element_text(
+      angle = 90,
+      hjust = 1,
+      vjust = 0.5
+    ),
+
+    legend.position = "bottom"
+  )
+
+QC_spike_percentage_plot
+```
+```{r, Step 7.8 — Save QC plots}
+# ============================================================
+# Create RNA abundance QC output directory
+# ============================================================
+QC_RNA_output_dir <- file.path(
+
+  output_dir,
+
+  "QC",
+
+  "RNA_abundance"
+)
+
+dir.create(
+  QC_RNA_output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# ============================================================
+# Collect QC plots
+# ============================================================
+
+QC_RNA_plot_list <- list(
+
+  RNA_Raw_TPM =
+    QC_RNA_TPM_plot,
+
+  RNA_Raw_counts =
+    QC_RNA_counts_plot,
+
+  RNA_sample_profiles =
+    QC_sample_profile_plot,
+
+  Control_256cell_replicate_comparison =
+    QC_ctl_256cell_plot,
+
+  Spikein_percentage =
+    QC_spike_percentage_plot
+)
+
+# Define figure dimensions
+
+QC_RNA_plot_dimensions <- list(
+
+  RNA_Raw_TPM = c(18, 16),
+
+  RNA_Raw_counts = c(18, 16),
+
+  RNA_sample_profiles = c(16, 24),
+
+  Control_256cell_replicate_comparison = c(16, 8),
+
+  Spikein_percentage = c(14, 6)
+)
+
+# ============================================================
+# Save all plots
+# ============================================================
+
+for (plot_name in names(QC_RNA_plot_list)) {
+
+  plot_dimensions <-
+    QC_RNA_plot_dimensions[[plot_name]]
+
+  # Save PDF
+
+  ggplot2::ggsave(
+
+    filename = file.path(
+      QC_RNA_output_dir,
+      paste0(plot_name, ".pdf")
+    ),
+
+    plot = QC_RNA_plot_list[[plot_name]],
+
+    width = plot_dimensions[1],
+
+    height = plot_dimensions[2],
+
+    units = "in"
+  )
+
+  # Save high-resolution PNG
+
+  ggplot2::ggsave(
+
+    filename = file.path(
+      QC_RNA_output_dir,
+      paste0(plot_name, ".png")
+    ),
+
+    plot = QC_RNA_plot_list[[plot_name]],
+
+    width = plot_dimensions[1],
+
+    height = plot_dimensions[2],
+
+    units = "in",
+
+    dpi = 600
+  )
+}
+
+# ============================================================
+# Save QC tables
+# ============================================================
+
+QC_RNA_table_list <- list(
+
+  Spikein_raw_abundance =
+    QC_Spike_abundance,
+
+  Target_gene_raw_abundance =
+    QC_Target_abundance,
+
+  Target_transcript_raw_abundance =
+    QC_Target_transcripts,
+
+  Combined_RNA_abundance =
+    QC_RNA_abundance,
+
+  Control_256cell_RNA_abundance =
+    QC_ctl_256cell,
+
+  Spikein_sample_summary =
+    QC_Spike_summary
+)
+
+for (table_name in names(QC_RNA_table_list)) {
+
+  readr::write_csv(
+
+    QC_RNA_table_list[[table_name]],
+
+    file.path(
+      QC_RNA_output_dir,
+      paste0(table_name, ".csv")
+    )
+  )
+}
+
+# Inspect saved files
+
+list.files(QC_RNA_output_dir)
+
+message("RNA abundance QC completed successfully.")
+```
+
+
+
+```{r, Step 8.1 — Define a universal regression function}
+# ============================================================
+# Define a universal function for grouped spike-in regression
+# ============================================================
+
+Fit_spike_regression <- function(df, group_vars) {
+
+  df %>%
+    dplyr::filter(
+      is.finite(log10_tpm),
+      is.finite(log10_amol)
+    ) %>%
+    dplyr::group_by(
+      dplyr::across(dplyr::all_of(group_vars))
+    ) %>%
+    tidyr::nest() %>%
+    dplyr::mutate(
+
+      # Fit the linear regression model
+
+      Model = purrr::map(
+        data,
+        ~ lm(log10_tpm ~ log10_amol, data = .x)
+      ),
+
+      # Extract regression coefficients
+
+      Intercept = purrr::map_dbl(
+        Model,
+        ~ unname(coef(.x)[1])
+      ),
+
+      Slope = purrr::map_dbl(
+        Model,
+        ~ unname(coef(.x)[2])
+      ),
+
+      # Calculate regression performance metrics
+
+      R2 = purrr::map_dbl(
+        Model,
+        ~ summary(.x)$r.squared
+      ),
+
+      RMSE = purrr::map_dbl(
+        Model,
+        ~ sqrt(mean(residuals(.x)^2))
+      ),
+
+      # Count libraries and spike-in observations
+
+      N_samples = purrr::map_int(
+        data,
+        ~ dplyr::n_distinct(.x$Sample)
+      ),
+
+      N_spike = purrr::map_int(
+        data,
+        ~ dplyr::n_distinct(.x$Spike)
+      ),
+
+      N_observations = purrr::map_int(
+        Model,
+        stats::nobs
+      )
+
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(
+
+      Formula = sprintf(
+        "y = %.3fx %+.3f\nR² = %.3f\nn = %d",
+        Slope,
+        Intercept,
+        R2,
+        N_observations
+      )
+
+    )
+}
+```
+```{r, Step 8.2 — Method 1: Stage + Genotype}
+# ============================================================
+# Method 1: Normalization by stage and genotype
+# ============================================================
+
+Spike_models_bystage <- Fit_spike_regression(
+  df = Spike_TPM,
+  group_vars = c(
+    "Genotype",
+    "Stage"
+  )
+)
+
+# Extract regression coefficients
+
+Spike_regression_bystage <- Spike_models_bystage %>%
+  dplyr::select(-data, -Model)
+
+# Inspect regression coefficients
+
+print(
+  Spike_regression_bystage,
+  n = Inf,
+  width = Inf
+)
+# A tibble: 4 × 10
+#   Genotype Stage   Intercept Slope    R2  RMSE N_samples N_spike N_observations Formula                                
+#   <chr>    <chr>       <dbl> <dbl> <dbl> <dbl>     <int>   <int>          <int> <chr>                                  
+# 1 brb      256cell     0.292  1.11 0.963 0.271         8       4             32 "y = 1.109x +0.292\nR² = 0.963\nn = 32"
+# 2 brb      oo          0.216  1.08 0.957 0.283         8       4             32 "y = 1.079x +0.216\nR² = 0.957\nn = 32"
+# 3 ctl      256cell     0.291  1.10 0.972 0.234         8       4             32 "y = 1.104x +0.291\nR² = 0.972\nn = 32"
+# 4 ctl      oo          0.231  1.09 0.963 0.267         8       4             32 "y = 1.089x +0.231\nR² = 0.963\nn = 32"
+
+# Validate the number of regression models
+
+stopifnot(nrow(Spike_regression_bystage) == 4)
+
+stopifnot(
+  all(Spike_regression_bystage$N_samples == 8)
+)
+
+stopifnot(
+  all(Spike_regression_bystage$N_observations == 32)
+)
+
+# Save regression coefficients
+
+readr::write_csv(
+  Spike_regression_bystage,
+  file.path(
+    output_dir,
+    "Tables",
+    "Spikein_regression_bystage.csv"
+  )
+)
+
+
+```
+```{r, Step 8.3 — Method 2: Stage + Genotype + Fraction}
+# ============================================================
+# Method 2: Normalization by stage, genotype and fraction
+# ============================================================
+
+Spike_models_byfraction <- Fit_spike_regression(
+  df = Spike_TPM,
+  group_vars = c(
+    "Genotype",
+    "Stage",
+    "Fraction"
+  )
+)
+
+# Extract regression coefficients
+
+Spike_regression_byfraction <- Spike_models_byfraction %>%
+  dplyr::select(-data, -Model)
+
+# Inspect regression coefficients
+
+print(
+  Spike_regression_byfraction,
+  n = Inf,
+  width = Inf
+)
+
+# Validate the number of regression models
+
+stopifnot(nrow(Spike_regression_byfraction) == 8)
+
+stopifnot(
+  all(Spike_regression_byfraction$N_samples == 4)
+)
+
+stopifnot(
+  all(Spike_regression_byfraction$N_observations == 16)
+)
+
+# Save regression coefficients
+
+readr::write_csv(
+  Spike_regression_byfraction,
+  file.path(
+    output_dir,
+    "Tables",
+    "Spikein_regression_byfraction.csv"
+  )
+)
+```
+```{r, Step 9.1 — Define a universal plotting function}
+# ============================================================
+# Define spike-in RNA colors
+# ============================================================
+
+Spike_colors <- c(
+  EGFP = "#32966B",
+  mCherry = "#C95060",
+  mRuby2 = "#AA467D",
+  Firefly = "#C49138"
+)
+
+# ============================================================
+# Define a universal regression plotting function
+# ============================================================
+
+Plot_spike_regression <- function(
+    df,
+    regression_df,
+    group_vars,
+    ncol = 2
+) {
+
+  # Create a combined group label for faceting
+
+  plot_data <- df %>%
+    tidyr::unite(
+      "Group",
+      dplyr::all_of(group_vars),
+      sep = "_",
+      remove = FALSE
+    )
+
+  regression_data <- regression_df %>%
+    tidyr::unite(
+      "Group",
+      dplyr::all_of(group_vars),
+      sep = "_",
+      remove = FALSE
+    )
+
+  # Generate the regression plot
+
+  ggplot2::ggplot(
+    plot_data,
+    ggplot2::aes(
+      x = log10_amol,
+      y = log10_tpm
+    )
+  ) +
+
+    ggplot2::geom_point(
+      ggplot2::aes(
+        color = Spike,
+        shape = factor(Replicate)
+      ),
+      size = 3,
+      alpha = 0.8
+    ) +
+
+    ggplot2::geom_abline(
+      data = regression_data,
+      ggplot2::aes(
+        slope = Slope,
+        intercept = Intercept
+      ),
+      inherit.aes = FALSE,
+      color = "black",
+      linewidth = 0.7
+    ) +
+
+    ggplot2::geom_text(
+      data = regression_data,
+      ggplot2::aes(
+        x = -Inf,
+        y = Inf,
+        label = Formula
+      ),
+      inherit.aes = FALSE,
+      hjust = -0.08,
+      vjust = 1.2,
+      size = 3.5
+    ) +
+
+    ggplot2::facet_wrap(
+      ~ Group,
+      ncol = ncol
+    ) +
+
+    ggplot2::scale_color_manual(
+      values = Spike_colors
+    ) +
+
+    ggplot2::labs(
+      x = expression(log[10] * "(Spike-in amol)"),
+      y = expression(log[10] * "(TPM)"),
+      color = "Spike-in RNA",
+      shape = "Replicate"
+    ) +
+
+    ggplot2::theme_bw(base_size = 13) +
+
+    ggplot2::theme(
+
+      panel.grid = ggplot2::element_blank(),
+
+      panel.border = ggplot2::element_rect(
+        color = "black",
+        fill = NA,
+        linewidth = 0.8
+      ),
+
+      strip.background = ggplot2::element_rect(
+        fill = "grey95",
+        color = "black"
+      ),
+
+      strip.text = ggplot2::element_text(
+        face = "bold"
+      ),
+
+      legend.position = "bottom"
+    )
+}
+```
+```{r, Step 9.2 — Plot regression by stage and genotype; Plot regression by stage, genotype and fraction}
+# ============================================================
+# Plot regression models by stage and genotype
+# ============================================================
+
+Spike_plot_bystage <- Plot_spike_regression(
+  df = Spike_TPM,
+  regression_df = Spike_regression_bystage,
+  group_vars = c(
+    "Genotype",
+    "Stage"
+  ),
+  ncol = 2
+)
+
+Spike_plot_bystage
+
+# Save regression plots
+
+# ggplot2::ggsave(
+#   filename = file.path(
+#     output_dir,
+#     "QC",
+#     "Spikein_regression_bystage.pdf"
+#   ),
+#   plot = Spike_plot_bystage,
+#   width = 9,
+#   height = 8
+# )
+
+# ============================================================
+# Plot regression models by stage, genotype and fraction
+# ============================================================
+
+Spike_plot_byfraction <- Plot_spike_regression(
+  df = Spike_TPM,
+  regression_df = Spike_regression_byfraction,
+  group_vars = c(
+    "Genotype",
+    "Stage",
+    "Fraction"
+  ),
+  ncol = 2
+)
+
+Spike_plot_byfraction
+
+# Save regression plots
+
+ggplot2::ggsave(
+  filename = file.path(
+    output_dir,
+    "QC",
+    "Spikein_regression_byfraction.pdf"
+  ),
+  plot = Spike_plot_byfraction,
+  width = 9,
+  height = 14
+)
+
+```
+```{r, Step 10 — Compare the two regression strategies}
+# ============================================================
+# Combine regression coefficients from both methods
+# ============================================================
+
+Spike_regression_comparison <- dplyr::bind_rows(
+
+  Spike_regression_bystage %>%
+    dplyr::mutate(
+      Method = "Stage + Genotype",
+      Fraction = "Combined"
+    ),
+
+  Spike_regression_byfraction %>%
+    dplyr::mutate(
+      Method = "Stage + Genotype + Fraction"
+    )
+
+) %>%
+  dplyr::select(
+    Method,
+    Genotype,
+    Stage,
+    Fraction,
+    Slope,
+    Intercept,
+    R2,
+    RMSE,
+    N_samples,
+    N_spike,
+    N_observations
+  )
+
+print(
+  Spike_regression_comparison,
+  n = Inf,
+  width = Inf
+)
+
+# Summarize regression performance
+
+Spike_regression_summary <- Spike_regression_comparison %>%
+  dplyr::group_by(Method) %>%
+  dplyr::summarise(
+
+    N_models = dplyr::n(),
+
+    Mean_slope = mean(Slope),
+    SD_slope = sd(Slope),
+
+    Mean_intercept = mean(Intercept),
+    SD_intercept = sd(Intercept),
+
+    Mean_R2 = mean(R2),
+    Min_R2 = min(R2),
+
+    Mean_RMSE = mean(RMSE),
+
+    .groups = "drop"
+  )
+
+print(Spike_regression_summary, width = Inf)
+
+# Save regression comparison tables
+
+readr::write_csv(
+  Spike_regression_comparison,
+  file.path(
+    output_dir,
+    "Tables",
+    "Spikein_regression_comparison.csv"
+  )
+)
+
+readr::write_csv(
+  Spike_regression_summary,
+  file.path(
+    output_dir,
+    "Tables",
+    "Spikein_regression_summary.csv"
+  )
+)
+
+# ============================================================
+# Prepare regression parameters for visualization
+# ============================================================
+
+Regression_comparison_long <- Spike_regression_comparison %>%
+  tidyr::pivot_longer(
+    cols = c(
+      Slope,
+      Intercept,
+      R2,
+      RMSE
+    ),
+    names_to = "Parameter",
+    values_to = "Value"
+  ) %>%
+  dplyr::mutate(
+
+    Method = factor(
+      Method,
+      levels = c(
+        "Stage + Genotype",
+        "Stage + Genotype + Fraction"
+      )
+    ),
+
+    Parameter = factor(
+      Parameter,
+      levels = c(
+        "Slope",
+        "Intercept",
+        "R2",
+        "RMSE"
+      )
+    )
+  )
+
+# ============================================================
+# Compare regression parameters
+# ============================================================
+
+Regression_comparison_plot <- ggplot2::ggplot(
+  Regression_comparison_long,
+  ggplot2::aes(
+    x = Method,
+    y = Value,
+    color = Fraction
+  )
+) +
+
+  ggplot2::geom_boxplot(
+    ggplot2::aes(group = Method),
+    color = "black",
+    width = 0.5,
+    outlier.shape = NA
+  ) +
+
+  ggplot2::geom_jitter(
+    width = 0.12,
+    size = 3,
+    alpha = 0.8
+  ) +
+
+  ggplot2::facet_wrap(
+    ~ Parameter,
+    scales = "free_y",
+    ncol = 2
+  ) +
+
+  ggplot2::scale_color_manual(
+    values = c(
+      Combined = "grey40",
+      p = "#D58A38",
+      s = "#269B96"
+    ),
+    labels = c(
+      Combined = "Combined",
+      p = "Pellet",
+      s = "Supernatant"
+    )
+  ) +
+
+  ggplot2::labs(
+    x = NULL,
+    y = NULL,
+    color = "Fraction"
+  ) +
+
+  ggplot2::theme_bw(base_size = 12) +
+
+  ggplot2::theme(
+    panel.grid = ggplot2::element_blank(),
+
+    axis.text.x = ggplot2::element_text(
+      angle = 20,
+      hjust = 1
+    ),
+
+    panel.border = ggplot2::element_rect(
+      color = "black",
+      fill = NA
+    ),
+
+    legend.position = "bottom"
+  )
+
+Regression_comparison_plot
+
+# Save comparison plot
+
+
+```
+## c) Convert TPM to amol using both methods
+```{r, Step 11.1 — Combine all transcript TPM data}
+# ============================================================
+# Combine all transcript-level Kallisto abundance data
+# ============================================================
+
+All_TPM_long <- dplyr::bind_rows(
+  dataframes,
+  .id = "Sample"
+) %>%
+  dplyr::left_join(
+
+    sample_info %>%
+      dplyr::select(
+        Sample,
+        Genotype,
+        Stage,
+        Fraction,
+        Replicate
+      ),
+
+    by = "Sample"
+  )
+
+# Inspect the combined abundance table
+
+head(All_TPM_long)
+```
+```{r, Step 11.2 — Define a universal normalization function}
+# ============================================================
+# Define a universal TPM-to-amol normalization function
+# ============================================================
+
+Calculate_Amol_grouped <- function(
+    df,
+    regression_df,
+    group_vars
+) {
+
+  # Extract group-specific regression coefficients
+
+  regression_parameters <- regression_df %>%
+    dplyr::select(
+      dplyr::all_of(group_vars),
+      Slope,
+      Intercept
+    )
+
+  # Validate regression coefficients
+
+  stopifnot(
+    !anyDuplicated(
+      regression_parameters[group_vars]
+    )
+  )
+
+  stopifnot(
+    all(is.finite(regression_parameters$Slope)),
+    all(is.finite(regression_parameters$Intercept)),
+    all(regression_parameters$Slope > 0)
+  )
+
+  # Assign regression coefficients to each transcript
+
+  normalized_df <- df %>%
+    dplyr::left_join(
+      regression_parameters,
+      by = group_vars
+    )
+
+  # Check for unmatched normalization groups
+
+  stopifnot(
+    nrow(normalized_df) == nrow(df),
+    all(is.finite(normalized_df$Slope)),
+    all(is.finite(normalized_df$Intercept))
+  )
+
+  # Convert TPM to estimated amol
+
+  normalized_df %>%
+    dplyr::mutate(
+
+      amol = dplyr::case_when(
+
+        tpm == 0 ~ 0,
+
+        tpm > 0 ~
+          10^(
+            (log10(tpm) - Intercept) / Slope
+          ),
+
+        TRUE ~ NA_real_
+      )
+    )
+}
+```
+```{r, Step 11.3 — Normalization by stage and genotype}
+# ============================================================
+# Normalize transcript abundance by stage and genotype
+# ============================================================
+
+All_amol_bystage_long <- Calculate_Amol_grouped(
+  df = All_TPM_long,
+  regression_df = Spike_regression_bystage,
+  group_vars = c(
+    "Genotype",
+    "Stage"
+  )
+)
+
+# Generate a wide-format amol matrix
+
+All_amol_bystage <- All_amol_bystage_long %>%
+  dplyr::select(
+    target_id,
+    Sample,
+    amol
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Sample,
+    values_from = amol
+  )
+
+# Inspect normalized transcript abundance
+
+head(All_amol_bystage)
+
+dim(All_amol_bystage)
+
+# Save normalized abundance matrix
+
+readr::write_csv(
+  All_amol_bystage,
+  file.path(
+    output_dir,
+    "Tables",
+    "All_amol_bystage.csv"
+  )
+)
+```
+```{r, Step 11.4 — Normalization by stage, genotype and fraction}
+# ============================================================
+# Normalize transcript abundance by stage, genotype and fraction
+# ============================================================
+
+All_amol_byfraction_long <- Calculate_Amol_grouped(
+  df = All_TPM_long,
+  regression_df = Spike_regression_byfraction,
+  group_vars = c(
+    "Genotype",
+    "Stage",
+    "Fraction"
+  )
+)
+
+# Generate a wide-format amol matrix
+
+All_amol_byfraction <- All_amol_byfraction_long %>%
+  dplyr::select(
+    target_id,
+    Sample,
+    amol
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Sample,
+    values_from = amol
+  )
+
+# Inspect normalized transcript abundance
+
+head(All_amol_byfraction)
+
+dim(All_amol_byfraction)
+
+# Save normalized abundance matrix
+
+readr::write_csv(
+  All_amol_byfraction,
+  file.path(
+    output_dir,
+    "Tables",
+    "All_amol_byfraction.csv"
+  )
+)
+```
+```{r, Step 11.5.1 — Prepare PCA input matrices}
+# ============================================================
+# Prepare abundance matrices for PCA analysis
+# ============================================================
+
+# Generate the raw TPM matrix
+
+All_TPM <- All_TPM_long %>%
+  dplyr::select(
+    target_id,
+    Sample,
+    tpm
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Sample,
+    values_from = tpm
+  )
+
+# Define a function to prepare numeric abundance matrices
+
+Prepare_PCA_matrix <- function(df) {
+
+  df <- df %>%
+
+    # Remove all spike-in transcripts
+
+    dplyr::filter(
+      !stringr::str_detect(
+        target_id,
+        "^Spike-in_"
+      )
+    ) %>%
+
+    # Ensure consistent sample order
+
+    dplyr::select(
+      target_id,
+      dplyr::all_of(sample_info$Sample)
+    )
+
+  # Check for duplicated transcript IDs
+
+  stopifnot(!anyDuplicated(df$target_id))
+
+  # Convert the abundance table to a numeric matrix
+
+  mat <- as.matrix(
+    df[, -1]
+  )
+
+  rownames(mat) <- df$target_id
+
+  storage.mode(mat) <- "double"
+
+  return(mat)
+}
+
+# Prepare three abundance matrices
+
+TPM_matrix <- Prepare_PCA_matrix(
+  All_TPM
+)
+
+Amol_bystage_matrix <- Prepare_PCA_matrix(
+  All_amol_bystage
+)
+
+Amol_byfraction_matrix <- Prepare_PCA_matrix(
+  All_amol_byfraction
+)
+
+# Inspect matrix dimensions
+
+dim(TPM_matrix)
+
+dim(Amol_bystage_matrix)
+
+dim(Amol_byfraction_matrix)
+```
+```{r, Step 11.5.2 — PCA and plot}
+# ============================================================
+# Identify common transcripts across three datasets
+# ============================================================
+
+Common_transcripts <- Reduce(
+  intersect,
+  list(
+    rownames(TPM_matrix),
+    rownames(Amol_bystage_matrix),
+    rownames(Amol_byfraction_matrix)
+  )
+)
+
+# Subset matrices to common transcripts
+
+TPM_matrix <- TPM_matrix[
+  Common_transcripts, ,
+  drop = FALSE
+]
+
+Amol_bystage_matrix <- Amol_bystage_matrix[
+  Common_transcripts, ,
+  drop = FALSE
+]
+
+Amol_byfraction_matrix <- Amol_byfraction_matrix[
+  Common_transcripts, ,
+  drop = FALSE
+]
+
+# ============================================================
+# Filter low-abundance and invalid transcripts
+# ============================================================
+
+Keep_transcripts <- 
+
+  rowSums(TPM_matrix >= 1, na.rm = TRUE) >= 4 &
+
+  rowSums(!is.finite(TPM_matrix)) == 0 &
+
+  rowSums(!is.finite(Amol_bystage_matrix)) == 0 &
+
+  rowSums(!is.finite(Amol_byfraction_matrix)) == 0 &
+
+  rowSums(TPM_matrix < 0, na.rm = TRUE) == 0 &
+
+  rowSums(Amol_bystage_matrix < 0, na.rm = TRUE) == 0 &
+
+  rowSums(Amol_byfraction_matrix < 0, na.rm = TRUE) == 0
+
+# Apply identical filtering criteria
+
+TPM_filtered <- TPM_matrix[
+  Keep_transcripts, ,
+  drop = FALSE
+]
+
+Amol_bystage_filtered <- Amol_bystage_matrix[
+  Keep_transcripts, ,
+  drop = FALSE
+]
+
+Amol_byfraction_filtered <- Amol_byfraction_matrix[
+  Keep_transcripts, ,
+  drop = FALSE
+]
+
+# Summarize transcript filtering
+
+PCA_filter_summary <- tibble::tibble(
+  Total_transcripts = length(Common_transcripts),
+
+  Retained_transcripts = sum(Keep_transcripts),
+
+  Removed_transcripts = sum(!Keep_transcripts),
+
+  Retained_percentage = 
+    sum(Keep_transcripts) /
+    length(Common_transcripts) * 100
+)
+
+print(PCA_filter_summary)
+
+
+# ============================================================
+# Log2-transform abundance matrices
+# ============================================================
+
+TPM_log2 <- log2(
+  TPM_filtered + 1
+)
+
+Amol_bystage_log2 <- log2(
+  Amol_bystage_filtered + 1
+)
+
+Amol_byfraction_log2 <- log2(
+  Amol_byfraction_filtered + 1
+)
+
+# ============================================================
+# Calculate transcript-level variance using raw TPM
+# ============================================================
+
+Transcript_variance <- apply(
+  TPM_log2,
+  1,
+  var
+)
+
+# Remove transcripts with zero or invalid variance
+
+Transcript_variance <- Transcript_variance[
+  is.finite(Transcript_variance) &
+    Transcript_variance > 0
+]
+
+# Select the top 2000 most variable transcripts
+
+N_top <- min(
+  2000,
+  length(Transcript_variance)
+)
+
+stopifnot(N_top >= 2)
+
+Top_variable_transcripts <- names(
+  sort(
+    Transcript_variance,
+    decreasing = TRUE
+  )
+)[seq_len(N_top)]
+
+# Generate PCA input matrices
+
+TPM_PCA_input <- TPM_log2[
+  Top_variable_transcripts, ,
+  drop = FALSE
+]
+
+Amol_bystage_PCA_input <- Amol_bystage_log2[
+  Top_variable_transcripts, ,
+  drop = FALSE
+]
+
+Amol_byfraction_PCA_input <- Amol_byfraction_log2[
+  Top_variable_transcripts, ,
+  drop = FALSE
+]
+
+# Inspect PCA input dimensions
+
+dim(TPM_PCA_input)
+
+dim(Amol_bystage_PCA_input)
+
+dim(Amol_byfraction_PCA_input)
+
+# Save selected transcripts
+
+PCA_feature_table <- tibble::tibble(
+  target_id = Top_variable_transcripts,
+
+  Variance = unname(
+    Transcript_variance[
+      Top_variable_transcripts
+    ]
+  )
+)
+
+readr::write_csv(
+  PCA_feature_table,
+  file.path(
+    output_dir,
+    "Tables",
+    "PCA_selected_transcripts.csv"
+  )
+)
+
+
+# ============================================================
+# Define a universal PCA function
+# ============================================================
+
+Run_PCA <- function(mat, method_name) {
+
+  # Perform PCA using samples as observations
+
+  PCA_model <- stats::prcomp(
+    t(mat),
+    center = TRUE,
+    scale. = FALSE
+  )
+
+  # Calculate explained variance
+
+  Explained_variance <- 
+    PCA_model$sdev^2 /
+    sum(PCA_model$sdev^2) * 100
+
+  # Extract sample-level PCA coordinates
+
+  PCA_scores <- as.data.frame(
+    PCA_model$x
+  ) %>%
+    tibble::rownames_to_column(
+      var = "Sample"
+    ) %>%
+    dplyr::left_join(
+
+      sample_info %>%
+        dplyr::select(
+          Sample,
+          Genotype,
+          Stage,
+          Fraction,
+          Replicate
+        ),
+
+      by = "Sample"
+    ) %>%
+    dplyr::mutate(
+
+      Method = method_name,
+
+      PC1_variance = Explained_variance[1],
+
+      PC2_variance = Explained_variance[2]
+    )
+
+  # Generate the explained variance table
+
+  Variance_table <- tibble::tibble(
+    Method = method_name,
+
+    PC = paste0(
+      "PC",
+      seq_along(Explained_variance)
+    ),
+
+    Explained_variance = Explained_variance,
+
+    Cumulative_variance = cumsum(
+      Explained_variance
+    )
+  )
+
+  return(
+    list(
+      Model = PCA_model,
+      Scores = PCA_scores,
+      Variance = Variance_table
+    )
+  )
+}
+
+# ============================================================
+# Perform PCA for three normalization methods
+# ============================================================
+
+PCA_TPM <- Run_PCA(
+  TPM_PCA_input,
+  "Raw TPM"
+)
+
+PCA_bystage <- Run_PCA(
+  Amol_bystage_PCA_input,
+  "Stage + Genotype"
+)
+
+PCA_byfraction <- Run_PCA(
+  Amol_byfraction_PCA_input,
+  "Stage + Genotype + Fraction"
+)
+
+# Combine PCA coordinates
+
+PCA_scores_all <- dplyr::bind_rows(
+  PCA_TPM$Scores,
+  PCA_bystage$Scores,
+  PCA_byfraction$Scores
+)
+
+# Combine explained variance tables
+
+PCA_variance_all <- dplyr::bind_rows(
+  PCA_TPM$Variance,
+  PCA_bystage$Variance,
+  PCA_byfraction$Variance
+)
+
+# Inspect PCA results
+
+head(PCA_scores_all)
+
+PCA_variance_all %>%
+  dplyr::filter(
+    PC %in% c("PC1", "PC2", "PC3")
+  ) %>%
+  print(n = Inf)
+
+
+# ============================================================
+# Load plotting packages
+# ============================================================
+
+library(ggplot2)
+library(ggrepel)
+library(patchwork)
+
+# ============================================================
+# Define PCA plotting colors
+# ============================================================
+
+Genotype_colors <- c(
+  ctl = "#377EB8",
+  brb = "#E64B35"
+)
+
+Stage_colors <- c(
+  oo = "white",
+  `256cell` = "grey60"
+)
+
+Fraction_shapes <- c(
+  p = 21,
+  s = 24
+)
+
+# ============================================================
+# Define a universal PCA plotting function
+# ============================================================
+
+Plot_PCA <- function(
+    PCA_result,
+    show_label = TRUE
+) {
+
+  Plot_data <- PCA_result$Scores %>%
+    dplyr::mutate(
+
+      Genotype = factor(
+        Genotype,
+        levels = c("ctl", "brb")
+      ),
+
+      Stage = factor(
+        Stage,
+        levels = c("oo", "256cell")
+      ),
+
+      Fraction = factor(
+        Fraction,
+        levels = c("p", "s")
+      )
+    )
+
+  # Extract explained variance
+
+  PC1_var <- unique(
+    Plot_data$PC1_variance
+  )
+
+  PC2_var <- unique(
+    Plot_data$PC2_variance
+  )
+
+  # Generate the PCA plot
+
+  p <- ggplot2::ggplot(
+    Plot_data,
+    ggplot2::aes(
+      x = PC1,
+      y = PC2
+    )
+  ) +
+
+    ggplot2::geom_hline(
+      yintercept = 0,
+      linetype = "dashed",
+      color = "grey80"
+    ) +
+
+    ggplot2::geom_vline(
+      xintercept = 0,
+      linetype = "dashed",
+      color = "grey80"
+    ) +
+
+    ggplot2::geom_point(
+      ggplot2::aes(
+        color = Genotype,
+        fill = Stage,
+        shape = Fraction
+      ),
+      size = 4.5,
+      stroke = 1.3
+    ) +
+
+    ggplot2::scale_color_manual(
+      values = Genotype_colors,
+      labels = c(
+        ctl = "Control",
+        brb = "Mutant"
+      )
+    ) +
+
+    ggplot2::scale_fill_manual(
+      values = Stage_colors,
+      labels = c(
+        oo = "Oocyte",
+        `256cell` = "256-cell"
+      )
+    ) +
+
+    ggplot2::scale_shape_manual(
+      values = Fraction_shapes,
+      labels = c(
+        p = "Pellet",
+        s = "Supernatant"
+      )
+    ) +
+
+    ggplot2::labs(
+
+      title = unique(Plot_data$Method),
+
+      x = sprintf(
+        "PC1 (%.2f%%)",
+        PC1_var
+      ),
+
+      y = sprintf(
+        "PC2 (%.2f%%)",
+        PC2_var
+      ),
+
+      color = "Genotype",
+      fill = "Stage",
+      shape = "Fraction"
+    ) +
+
+    ggplot2::theme_bw(
+      base_size = 13
+    ) +
+
+    ggplot2::theme(
+
+      panel.grid = ggplot2::element_blank(),
+
+      panel.border = ggplot2::element_rect(
+        color = "black",
+        fill = NA,
+        linewidth = 0.8
+      ),
+
+      plot.title = ggplot2::element_text(
+        face = "bold",
+        hjust = 0.5
+      ),
+
+      legend.position = "bottom",
+
+      aspect.ratio = 1
+    )
+
+  # Add sample labels when requested
+
+  if (show_label) {
+
+    p <- p +
+
+      ggrepel::geom_text_repel(
+        ggplot2::aes(
+          label = Sample
+        ),
+        size = 2.8,
+        max.overlaps = Inf,
+        box.padding = 0.4,
+        point.padding = 0.3,
+        segment.color = "grey60",
+        seed = 123
+      )
+  }
+
+  return(p)
+}
+
+
+# ============================================================
+# Generate individual PCA plots
+# ============================================================
+
+PCA_plot_TPM <- Plot_PCA(
+  PCA_TPM,
+  show_label = TRUE
+)
+
+PCA_plot_bystage <- Plot_PCA(
+  PCA_bystage,
+  show_label = TRUE
+)
+
+PCA_plot_byfraction <- Plot_PCA(
+  PCA_byfraction,
+  show_label = TRUE
+)
+
+# Display individual PCA plots
+
+PCA_plot_TPM
+
+PCA_plot_bystage
+
+PCA_plot_byfraction
+
+
+
+# ============================================================
+# Combine PCA plots for normalization comparison
+# ============================================================
+
+PCA_comparison_plot <- (
+
+  Plot_PCA(
+    PCA_TPM,
+    show_label = FALSE
+  ) +
+
+  Plot_PCA(
+    PCA_bystage,
+    show_label = FALSE
+  ) +
+
+  Plot_PCA(
+    PCA_byfraction,
+    show_label = FALSE
+  )
+
+) +
+
+  patchwork::plot_layout(
+    ncol = 3,
+    guides = "collect"
+  ) +
+
+  patchwork::plot_annotation(
+    title = "PCA comparison of spike-in normalization strategies",
+    tag_levels = "A"
+  ) &
+
+  ggplot2::theme(
+    legend.position = "bottom"
+  )
+
+PCA_comparison_plot
+```
+```{r, Step 11.5.3 — Save PCA results}
+# ============================================================
+# Create PCA output directories
+# ============================================================
+
+PCA_output_dir <- file.path(
+  output_dir,
+  "QC",
+  "PCA"
+)
+
+dir.create(
+  PCA_output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# ============================================================
+# Collect individual and combined PCA plots
+# ============================================================
+
+PCA_plot_list <- list(
+
+  PCA_Raw_TPM = PCA_plot_TPM,
+
+  PCA_Amol_bystage = PCA_plot_bystage,
+
+  PCA_Amol_byfraction = PCA_plot_byfraction,
+
+  PCA_normalization_comparison = PCA_comparison_plot
+)
+
+# Define figure dimensions
+
+PCA_plot_dimensions <- list(
+
+  PCA_Raw_TPM = c(8, 8),
+
+  PCA_Amol_bystage = c(8, 8),
+
+  PCA_Amol_byfraction = c(8, 8),
+
+  PCA_normalization_comparison = c(18, 7)
+)
+
+# ============================================================
+# Save PCA plots in PDF and PNG formats
+# ============================================================
+
+for (plot_name in names(PCA_plot_list)) {
+
+  plot_dimensions <- PCA_plot_dimensions[[plot_name]]
+
+  # Save PDF files
+
+  ggplot2::ggsave(
+    filename = file.path(
+      PCA_output_dir,
+      paste0(plot_name, ".pdf")
+    ),
+    plot = PCA_plot_list[[plot_name]],
+    width = plot_dimensions[1],
+    height = plot_dimensions[2],
+    units = "in"
+  )
+
+  # Save high-resolution PNG files
+
+  ggplot2::ggsave(
+    filename = file.path(
+      PCA_output_dir,
+      paste0(plot_name, ".png")
+    ),
+    plot = PCA_plot_list[[plot_name]],
+    width = plot_dimensions[1],
+    height = plot_dimensions[2],
+    units = "in",
+    dpi = 600
+  )
+}
+
+# ============================================================
+# Save PCA result tables
+# ============================================================
+
+# Save sample-level PCA coordinates
+
+readr::write_csv(
+  PCA_scores_all,
+  file.path(
+    PCA_output_dir,
+    "PCA_scores_all.csv"
+  )
+)
+
+# Save explained variance for all principal components
+
+readr::write_csv(
+  PCA_variance_all,
+  file.path(
+    PCA_output_dir,
+    "PCA_explained_variance.csv"
+  )
+)
+
+# Save transcript filtering summary
+
+readr::write_csv(
+  PCA_filter_summary,
+  file.path(
+    PCA_output_dir,
+    "PCA_filter_summary.csv"
+  )
+)
+
+# Save selected variable transcripts
+
+readr::write_csv(
+  PCA_feature_table,
+  file.path(
+    PCA_output_dir,
+    "PCA_selected_transcripts.csv"
+  )
+)
+
+# ============================================================
+# Save PCA model objects for downstream analysis
+# ============================================================
+
+saveRDS(
+  list(
+
+    Raw_TPM = PCA_TPM,
+
+    Amol_bystage = PCA_bystage,
+
+    Amol_byfraction = PCA_byfraction
+
+  ),
+
+  file.path(
+    PCA_output_dir,
+    "PCA_models.rds"
+  )
+)
+
+# ============================================================
+# Inspect saved output files
+# ============================================================
+
+list.files(
+  PCA_output_dir,
+  full.names = FALSE
+)
+
+message("PCA results saved successfully.")
+
+message(
+  "Output directory: ",
+  PCA_output_dir
+)
+```
+```{r, Step 12 — hierarchical clustering}
+# ============================================================
+# Step 12 — Hierarchical clustering based on PCA scores
+# ============================================================
+
+# ============================================================
+# 12.1 Define a universal hierarchical clustering function
+# ============================================================
+
+Run_HC <- function(pca_result) {
+
+  # Extract PCA scores
+
+  PCA_scores <- pca_result$Model$x
+
+  # Validate PCA scores
+
+  stopifnot(
+    is.matrix(PCA_scores),
+    all(is.finite(PCA_scores)),
+    !anyDuplicated(rownames(PCA_scores))
+  )
+
+  # Calculate Euclidean distance between samples
+  # Use all available principal components
+
+  Distance_matrix <- stats::dist(
+    PCA_scores,
+    method = "euclidean"
+  )
+
+  # Perform hierarchical clustering using complete linkage
+
+  HC_model <- stats::hclust(
+    Distance_matrix,
+    method = "complete"
+  )
+
+  # Return clustering results
+
+  return(
+    list(
+      Distance = Distance_matrix,
+      Model = HC_model
+    )
+  )
+}
+
+# ============================================================
+# 12.2 Perform hierarchical clustering for three datasets
+# ============================================================
+
+# Raw TPM
+
+HC_TPM <- Run_HC(
+  PCA_TPM
+)
+
+# Stage- and genotype-specific normalization
+
+HC_bystage <- Run_HC(
+  PCA_bystage
+)
+
+# Stage-, genotype- and fraction-specific normalization
+
+HC_byfraction <- Run_HC(
+  PCA_byfraction
+)
+
+# Inspect hierarchical clustering results
+
+HC_TPM$Model
+
+HC_bystage$Model
+
+HC_byfraction$Model
+
+
+# ============================================================
+# 12.3 Define a universal dendrogram plotting function
+# ============================================================
+
+Plot_Dendrogram <- function(
+    HC_result,
+    method_name,
+    label_size = 0.85
+) {
+
+  # Plot hierarchical clustering using Base R
+
+  plot(
+    HC_result$Model,
+
+    hang = 1,
+
+    main = method_name,
+
+    sub = "",
+
+    xlab = "",
+
+    ylab = "Clustering height",
+
+    cex = label_size,
+
+    cex.main = 1.3,
+
+    cex.lab = 1.1,
+
+    cex.axis = 1,
+
+    lwd = 1.2
+  )
+}
+
+
+# ============================================================
+# 12.4 Generate individual dendrograms
+# ============================================================
+
+# Raw TPM dendrogram
+
+Plot_Dendrogram(
+  HC_result = HC_TPM,
+  method_name = "Raw TPM"
+)
+
+# Stage- and genotype-specific dendrogram
+
+Plot_Dendrogram(
+  HC_result = HC_bystage,
+  method_name = "Stage + Genotype"
+)
+
+# Stage-, genotype- and fraction-specific dendrogram
+
+Plot_Dendrogram(
+  HC_result = HC_byfraction,
+  method_name = "Stage + Genotype + Fraction"
+)
+
+
+# ============================================================
+# 12.5 Define a combined dendrogram plotting function
+# ============================================================
+
+Plot_HC_comparison <- function() {
+
+  # Store original graphical parameters
+
+  old_par <- par(no.readonly = TRUE)
+
+  on.exit(par(old_par), add = TRUE)
+
+  # Arrange three dendrograms vertically
+
+  par(
+    mfrow = c(3, 1),
+
+    mar = c(9, 5, 4, 2),
+
+    oma = c(0, 0, 4, 0),
+
+    mgp = c(3, 1, 0),
+
+    las = 1
+  )
+
+  # Plot raw TPM dendrogram
+
+  Plot_Dendrogram(
+    HC_result = HC_TPM,
+    method_name = "A. Raw TPM",
+    label_size = 0.85
+  )
+
+  # Plot stage- and genotype-specific dendrogram
+
+  Plot_Dendrogram(
+    HC_result = HC_bystage,
+    method_name = "B. Stage + Genotype",
+    label_size = 0.85
+  )
+
+  # Plot stage-, genotype- and fraction-specific dendrogram
+
+  Plot_Dendrogram(
+    HC_result = HC_byfraction,
+    method_name = "C. Stage + Genotype + Fraction",
+    label_size = 0.85
+  )
+
+  # Add a shared figure title
+
+  mtext(
+    "Hierarchical clustering of RNA abundance",
+    side = 3,
+    outer = TRUE,
+    line = 2,
+    cex = 1.5,
+    font = 2
+  )
+
+  # Add a shared figure subtitle
+
+  mtext(
+    "Euclidean distance of PCA scores | Complete linkage",
+    side = 3,
+    outer = TRUE,
+    line = 0.5,
+    cex = 1
+  )
+}
+
+# Display the combined dendrogram
+
+Plot_HC_comparison()
+
+
+# ============================================================
+# 12.6 Create hierarchical clustering output directory
+# ============================================================
+
+HC_output_dir <- file.path(
+  output_dir,
+  "QC",
+  "Hierarchical_clustering"
+)
+
+dir.create(
+  HC_output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+
+# ============================================================
+# 12.7 Collect hierarchical clustering models
+# ============================================================
+
+HC_model_list <- list(
+
+  Raw_TPM = HC_TPM,
+
+  Amol_bystage = HC_bystage,
+
+  Amol_byfraction = HC_byfraction
+)
+
+# Define figure titles
+
+HC_plot_titles <- c(
+
+  Raw_TPM = "Raw TPM",
+
+  Amol_bystage = "Stage + Genotype",
+
+  Amol_byfraction = "Stage + Genotype + Fraction"
+)
+
+
+# ============================================================
+# 12.8 Save individual dendrograms in PDF and PNG formats
+# ============================================================
+
+for (method_name in names(HC_model_list)) {
+
+  # Define the output filename
+
+  File_name <- paste0(
+    "HC_",
+    method_name
+  )
+
+  # Extract the clustering result
+
+  HC_result <- HC_model_list[[method_name]]
+
+  # Extract the figure title
+
+  Plot_title <- HC_plot_titles[[method_name]]
+
+  # ----------------------------------------------------------
+  # Save PDF figure
+  # ----------------------------------------------------------
+
+  grDevices::pdf(
+    file = file.path(
+      HC_output_dir,
+      paste0(File_name, ".pdf")
+    ),
+    width = 14,
+    height = 7
+  )
+
+  par(
+    mar = c(9, 5, 4, 2),
+    mgp = c(3, 1, 0),
+    las = 1
+  )
+
+  Plot_Dendrogram(
+    HC_result = HC_result,
+    method_name = Plot_title,
+    label_size = 0.9
+  )
+
+  grDevices::dev.off()
+
+  # ----------------------------------------------------------
+  # Save high-resolution PNG figure
+  # ----------------------------------------------------------
+
+  grDevices::png(
+    filename = file.path(
+      HC_output_dir,
+      paste0(File_name, ".png")
+    ),
+    width = 14,
+    height = 7,
+    units = "in",
+    res = 600
+  )
+
+  par(
+    mar = c(9, 5, 4, 2),
+    mgp = c(3, 1, 0),
+    las = 1
+  )
+
+  Plot_Dendrogram(
+    HC_result = HC_result,
+    method_name = Plot_title,
+    label_size = 0.9
+  )
+
+  grDevices::dev.off()
+}
+
+
+# ============================================================
+# 12.9 Save combined dendrograms
+# ============================================================
+
+# Save combined PDF figure
+# ============================================================
+# Create output directory
+# ============================================================
+
+HC_output_dir <- file.path(
+  output_dir,
+  "QC",
+  "Hierarchical_clustering"
+)
+
+dir.create(
+  HC_output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# ============================================================
+# Save combined dendrogram as PDF
+# ============================================================
+
+grDevices::pdf(
+  file = file.path(
+    HC_output_dir,
+    "HC_normalization_comparison.pdf"
+  ),
+  width = 14,
+  height = 16
+)
+
+tryCatch(
+  Plot_HC_comparison(),
+  finally = grDevices::dev.off()
+)
+
+# ============================================================
+# Save combined dendrogram as high-resolution PNG
+# ============================================================
+
+grDevices::png(
+  filename = file.path(
+    HC_output_dir,
+    "HC_normalization_comparison.png"
+  ),
+  width = 14,
+  height = 16,
+  units = "in",
+  res = 600
+)
+
+tryCatch(
+  Plot_HC_comparison(),
+  finally = grDevices::dev.off()
+)
+
+
+
+
+# ============================================================
+# 12.11 Save sample-to-sample distance matrices
+# ============================================================
+
+for (method_name in names(HC_model_list)) {
+
+  # Convert the distance object to a symmetric matrix
+
+  Distance_table <- as.data.frame(
+    as.matrix(
+      HC_model_list[[method_name]]$Distance
+    )
+  ) %>%
+    tibble::rownames_to_column(
+      var = "Sample"
+    )
+
+  # Save the distance matrix
+
+  readr::write_csv(
+    Distance_table,
+
+    file.path(
+      HC_output_dir,
+      paste0(
+        "Distance_matrix_",
+        method_name,
+        ".csv"
+      )
+    )
+  )
+}
+
+
+# ============================================================
+# 12.12 Extract sample order from each dendrogram
+# ============================================================
+
+HC_sample_order <- purrr::imap_dfr(
+
+  HC_model_list,
+
+  function(result, method_name) {
+
+    tibble::tibble(
+
+      Method = method_name,
+
+      Position = seq_along(
+        result$Model$order
+      ),
+
+      Sample = result$Model$labels[
+        result$Model$order
+      ]
+    )
+  }
+
+) %>%
+  dplyr::left_join(
+
+    sample_info %>%
+      dplyr::select(
+        Sample,
+        Genotype,
+        Stage,
+        Fraction,
+        Replicate
+      ),
+
+    by = "Sample"
+  )
+
+# Inspect sample order
+
+print(
+  HC_sample_order,
+  n = Inf
+)
+
+# Save sample order
+
+readr::write_csv(
+  HC_sample_order,
+
+  file.path(
+    HC_output_dir,
+    "HC_sample_order.csv"
+  )
+)
+
+
+# ============================================================
+# 12.13 Inspect saved output files
+# ============================================================
+
+list.files(
+  HC_output_dir,
+  full.names = FALSE
+)
+
+message(
+  "Hierarchical clustering completed successfully."
+)
+
+message(
+  "Output directory: ",
+  HC_output_dir
+)
+```
+
+
+
+
+
+## d) Gene
+```{r, Step 13 — Calculate total transcript abundance}
+# ============================================================
+# Step 13 — Calculate total transcript abundance
+# ============================================================
+
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(purrr)
+library(readr)
+
+# Define experimental variables
+
+genotypes <- c("ctl", "brb")
+
+stages <- c("oo", "256cell")
+
+fractions <- c("p", "s")
+
+replicates <- 1:4
+
+# ============================================================
+# Define a function to calculate total transcript amol
+# ============================================================
+
+Calculate_Total_amol <- function(All_amol) {
+
+  # Create an output data frame
+
+  Total_All_amol <- data.frame(
+    target_id = All_amol$target_id
+  )
+
+  # Check transcript ID uniqueness
+
+  stopifnot(!anyDuplicated(All_amol$target_id))
+
+  # Iterate over genotypes and developmental stages
+
+  for (genotype in genotypes) {
+
+    for (stage in stages) {
+
+      for (i in replicates) {
+
+        # Define pellet and supernatant column names
+
+        Pellet_col <- paste0(
+          genotype, "_",
+          stage, "_p", i
+        )
+
+        Sup_col <- paste0(
+          genotype, "_",
+          stage, "_s", i
+        )
+
+        # Define the total abundance column name
+
+        Total_col <- paste0(
+          genotype, "_",
+          stage, "_", i
+        )
+
+        # Validate required columns
+
+        stopifnot(
+          Pellet_col %in% colnames(All_amol),
+          Sup_col %in% colnames(All_amol)
+        )
+
+        # Calculate total RNA abundance
+
+        Total_All_amol[[Total_col]] <-
+          All_amol[[Pellet_col]] +
+          All_amol[[Sup_col]]
+      }
+    }
+  }
+
+  return(Total_All_amol)
+}
+
+# ============================================================
+# Calculate total transcript amol
+# ============================================================
+
+# Method 1: Stage + Genotype
+
+Total_All_amol_bystage <- Calculate_Total_amol(
+  All_amol_bystage
+)
+
+# Method 2: Stage + Genotype + Fraction
+
+Total_All_amol_byfraction <- Calculate_Total_amol(
+  All_amol_byfraction
+)
+
+# Inspect results
+
+dim(Total_All_amol_bystage)
+
+dim(Total_All_amol_byfraction)
+
+head(Total_All_amol_bystage)
+
+head(Total_All_amol_byfraction)
+
+colnames(Total_All_amol_bystage)
+
+# Validate the number of columns
+
+stopifnot(
+  ncol(Total_All_amol_bystage) == 17,
+  ncol(Total_All_amol_byfraction) == 17
+)
+
+# ============================================================
+# Identify transcripts with zero abundance in all samples
+# ============================================================
+
+Identify_zero_transcripts <- function(df) {
+
+  # Extract abundance columns
+
+  Abundance_matrix <- as.matrix(
+    df[, setdiff(colnames(df), "target_id")]
+  )
+
+  # Identify transcripts with zero abundance in all samples
+
+  Zero_index <-
+    rowSums(is.na(Abundance_matrix)) == 0 &
+    rowSums(
+      Abundance_matrix == 0,
+      na.rm = TRUE
+    ) == ncol(Abundance_matrix)
+
+  return(df$target_id[Zero_index])
+}
+
+# Identify all-zero transcripts for both methods
+
+zero_genes_bystage <- Identify_zero_transcripts(
+  Total_All_amol_bystage
+)
+
+zero_genes_byfraction <- Identify_zero_transcripts(
+  Total_All_amol_byfraction
+)
+
+# Summarize zero-abundance transcripts
+
+Zero_transcript_summary <- tibble::tibble(
+
+  Method = c(
+    "Stage + Genotype",
+    "Stage + Genotype + Fraction"
+  ),
+
+  Total_transcripts = c(
+    nrow(Total_All_amol_bystage),
+    nrow(Total_All_amol_byfraction)
+  ),
+
+  Zero_transcripts = c(
+    length(zero_genes_bystage),
+    length(zero_genes_byfraction)
+  )
+) %>%
+  dplyr::mutate(
+    Zero_percentage =
+      Zero_transcripts / Total_transcripts * 100
+  )
+
+print(Zero_transcript_summary)
+
+# Compare all-zero transcripts between methods
+
+setequal(
+  zero_genes_bystage,
+  zero_genes_byfraction
+)
+
+# ============================================================
+# Create transcript-level output directory
+# ============================================================
+
+Transcript_output_dir <- file.path(
+  output_dir,
+  "Tables",
+  "Transcript_level"
+)
+
+dir.create(
+  Transcript_output_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# ============================================================
+# Save total transcript abundance tables
+# ============================================================
+
+readr::write_csv(
+  Total_All_amol_bystage,
+  file.path(
+    Transcript_output_dir,
+    "Total_All_amol_bystage.csv"
+  )
+)
+
+readr::write_csv(
+  Total_All_amol_byfraction,
+  file.path(
+    Transcript_output_dir,
+    "Total_All_amol_byfraction.csv"
+  )
+)
+
+readr::write_csv(
+  Zero_transcript_summary,
+  file.path(
+    Transcript_output_dir,
+    "Zero_transcript_summary.csv"
+  )
+)
+```
+
